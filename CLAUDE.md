@@ -1,0 +1,873 @@
+# OOM Watcher - Developer Documentation
+
+Technical documentation for developers and maintainers of OOM Watcher.
+
+## Architecture Overview
+
+OOM Watcher consists of three main components:
+
+```
+┌─────────────────────────────────────┐
+│ Pod                                 │
+│  ┌──────────┐    ┌──────────────┐   │
+│  │  Go App  │    │ OOM Watcher  │   │
+│  │  :5999   │◄───│  (sidecar)   │   │
+│  │  pprof   │    │              │   │
+│  └──────────┘    └──────┬───────┘   │
+└─────────────────────────┼───────────┘
+                          │ HTTP POST
+                          ▼
+               ┌────────────────────┐
+               │    Dump Server     │
+               │  ┌──────────────┐  │
+               │  │   SQLite DB  │  │
+               │  └──────────────┘  │
+               │  ┌──────────────┐  │
+               │  │ PVC Storage  │  │
+               │  └──────────────┘  │
+               └────────────────────┘
+```
+
+### Component Responsibilities
+
+**OOM Watcher Sidecar:**
+- Monitors pod memory via cgroups (v1 and v2)
+- Fetches heap profiles from app's pprof endpoint
+- Uploads dumps with rich metadata to dump server
+- No persistent state
+
+**Dump Server:**
+- Centralized storage and management of heap dumps
+- SQLite database for metadata and search
+- File storage for actual `.pb.gz` dumps
+- Web UI for browsing, filtering, and analysis
+- Interactive pprof visualization
+- REST API for uploads and management
+
+**Storage Layer:**
+- SQLite for structured metadata (queries, filtering, stats) stored in `/data/db/`
+- Filesystem for binary dumps (UUID-based naming) stored in `/data/dumps/`
+- Automatic database migrations
+
+### Directory Structure
+
+The dump server uses the following directory structure:
+
+```
+/data/                          # Base data directory (DATA_DIR env var)
+├── dumps/                      # Heap dump files (.pb.gz)
+│   ├── 550e8400-e29b-41d4-a716-446655440000.pb.gz
+│   ├── 6ba7b810-9dad-11d1-80b4-00c04fd430c8.pb.gz
+│   └── ...
+└── db/                         # Database directory
+    └── metadata.db             # SQLite database
+```
+
+**Benefits:**
+- Clean separation between data and metadata
+- Easy to backup separately (dumps vs. database)
+- Avoids mixing binary files with database
+- Simplifies storage management
+
+## Database Schema
+
+### dumps table
+
+```sql
+CREATE TABLE dumps (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    pod_name TEXT NOT NULL,
+    deployment_name TEXT,
+    container_name TEXT,
+    node_name TEXT,
+    restart_count INTEGER,
+    memory_percent REAL NOT NULL,
+    memory_usage_bytes INTEGER,
+    memory_limit_bytes INTEGER,
+    file_size INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    captured_at TIMESTAMP NOT NULL,
+    uploaded_at TIMESTAMP NOT NULL,
+    k8s_labels TEXT,
+    annotations TEXT,
+    git_commit TEXT,
+    git_branch TEXT,
+    app_version TEXT
+);
+
+CREATE INDEX idx_dumps_namespace ON dumps(namespace);
+CREATE INDEX idx_dumps_pod_name ON dumps(pod_name);
+CREATE INDEX idx_dumps_deployment ON dumps(deployment_name);
+CREATE INDEX idx_dumps_captured_at ON dumps(captured_at);
+CREATE INDEX idx_dumps_restart_count ON dumps(restart_count);
+```
+
+### schema_migrations table
+
+```sql
+CREATE TABLE schema_migrations (
+    version TEXT PRIMARY KEY,
+    applied_at TIMESTAMP NOT NULL
+);
+```
+
+### Design Decisions
+
+**Why SQLite?**
+- Zero configuration and maintenance
+- Excellent for read-heavy workloads
+- Strong durability guarantees
+- Built-in full-text search capability
+- Perfect for single-writer scenarios (dump server)
+- Small footprint (library, not separate service)
+
+**UUID-based file storage:**
+- Avoids filename collisions
+- Allows renaming without moving files
+- Enables user-friendly filenames in UI
+- Separates user-facing names from storage
+
+**Restart count tracking:**
+- Enables identification of dumps before OOM kills
+- Automatic via Kubernetes API (when RBAC configured)
+- Stored as nullable integer (handles legacy dumps)
+- Visual boundaries in UI
+
+## Database Migrations
+
+### Migration System
+
+The dump server includes an automatic migration system that runs on startup:
+
+1. Check for `schema_migrations` table
+2. Compare applied migrations vs. available migrations
+3. Run pending migrations in order
+4. Record successful migrations
+
+### Adding a New Migration
+
+Create a new migration in `pkg/storage/db.go`:
+
+```go
+migrations := []migration{
+    // ... existing migrations ...
+    {
+        version: "002_add_new_column",
+        up: func(tx *sql.Tx) error {
+            // Check if column already exists (idempotent)
+            var count int
+            err := tx.QueryRow(`
+                SELECT COUNT(*)
+                FROM pragma_table_info('dumps')
+                WHERE name='new_column'
+            `).Scan(&count)
+            if err != nil {
+                return err
+            }
+
+            if count == 0 {
+                _, err := tx.Exec(`ALTER TABLE dumps ADD COLUMN new_column TEXT`)
+                return err
+            }
+            return nil
+        },
+    },
+}
+```
+
+### Migration Guidelines
+
+**Idempotency:**
+- Migrations must be idempotent (safe to run multiple times)
+- Always check if changes already exist before applying
+- Use `pragma_table_info` to check for columns
+- Use `sqlite_master` to check for indexes/tables
+
+**Transaction Safety:**
+- Each migration runs in a transaction
+- Failed migrations are rolled back automatically
+- Database is never left in partial state
+
+**Backward Compatibility:**
+- Add columns as nullable
+- Don't remove columns (mark as deprecated)
+- Handle missing data gracefully in queries
+- Old dumps should still work with new schema
+
+### Troubleshooting Migrations
+
+**Migration failed to apply:**
+```bash
+# Check migration status
+sqlite3 /data/db/metadata.db "SELECT * FROM schema_migrations"
+
+# Manually mark migration as applied (if it actually succeeded)
+sqlite3 /data/db/metadata.db "INSERT INTO schema_migrations (version, applied_at) VALUES ('001_add_restart_count', datetime('now'))"
+```
+
+**Duplicate column error:**
+The migration tried to add a column that already exists. This is usually safe - the idempotency check should have prevented this. Verify the column exists:
+
+```bash
+sqlite3 /data/db/metadata.db "PRAGMA table_info(dumps)"
+```
+
+## UI Features
+
+The dump server web UI includes several features for monitoring and managing heap dumps:
+
+### Auto-Refresh
+
+**Implementation:** `cmd/dumpserver/index.html` (lines 89-97, 300-316)
+
+Automatically reloads the page at configurable intervals for real-time monitoring:
+
+**Features:**
+- Dropdown selector with intervals: Off, 30 seconds, 1 minute, 2 minutes, 5 minutes
+- Default: 1 minute
+- Persists user preference to browser localStorage
+- Simple page reload (clears any unsaved filter state)
+
+**JavaScript API:**
+```javascript
+function setupAutoRefresh() {
+    const interval = parseInt(document.getElementById('auto-refresh').value, 10);
+    localStorage.setItem('autoRefresh', interval);
+    if (interval > 0) {
+        refreshTimer = setInterval(() => location.reload(), interval * 1000);
+    }
+}
+```
+
+**Use Cases:**
+- Real-time monitoring dashboards
+- Automated dump collection during load tests
+- Continuous memory leak observation
+
+### Memory Trend Time Range Selector
+
+**Implementation:** `cmd/dumpserver/index.html` (lines 106-113, 320-330)
+
+Configurable time range for the Memory Trend chart:
+
+**Options:**
+- 15 minutes (default)
+- 1 hour
+- 6 hours
+- 12 hours
+- 24 hours
+- 7 days
+- 30 days
+
+**Features:**
+- Dynamic chart title (e.g., "Memory Trend (15 Minutes)")
+- Saved to browser localStorage
+- Queries `/api/stats?hours=<value>` endpoint
+- Smart grouping: hourly for < 24 hours, daily for ≥ 24 hours
+
+**Backend Logic:** `pkg/storage/queries.go` (lines 263-292)
+
+For short time ranges (< 24 hours), data is grouped by hour using SQLite `substr()`:
+```sql
+SELECT
+    substr(captured_at, 1, 13) || ':00' as date,
+    AVG(memory_percent) as avg_memory,
+    MAX(memory_percent) as max_memory,
+    COUNT(*) as dump_count
+FROM dumps
+WHERE captured_at >= ?
+GROUP BY substr(captured_at, 1, 13)
+ORDER BY date ASC
+```
+
+For longer ranges (≥ 24 hours), data is grouped by day:
+```sql
+SELECT
+    substr(captured_at, 1, 10) as date,
+    AVG(memory_percent) as avg_memory,
+    MAX(memory_percent) as max_memory,
+    COUNT(*) as dump_count
+FROM dumps
+WHERE captured_at >= ?
+GROUP BY substr(captured_at, 1, 10)
+ORDER BY date ASC
+```
+
+**Note:** Uses `substr()` instead of `strftime()` for reliable timestamp parsing with ISO 8601 format.
+
+### Browser LocalStorage
+
+The UI persists several user preferences using browser localStorage:
+
+| Key | Value | Purpose |
+|-----|-------|---------|
+| `autoRefresh` | Integer (seconds) | Auto-refresh interval |
+| `trendInterval` | Float (hours) | Memory Trend time range |
+
+**Clearing preferences:**
+```javascript
+// In browser console
+localStorage.removeItem('autoRefresh');
+localStorage.removeItem('trendInterval');
+location.reload();
+```
+
+## API Implementation Details
+
+### Stats Endpoint
+
+**Implementation:** `cmd/dumpserver/main.go` (lines 711-726), `pkg/storage/queries.go` (line 210)
+
+The stats endpoint returns aggregate statistics and timeline data for the Memory Trend chart.
+
+**API Signature:**
+```bash
+GET /api/stats?hours=<N>
+```
+
+**Parameters:**
+- `hours` (float, default: 0.25): Number of hours to look back
+  - Supports fractional hours (e.g., `0.25` for 15 minutes)
+  - Examples: `0.25` (15m), `1` (1h), `24` (24h), `168` (7d)
+- `days` (integer, legacy): Number of days to look back
+  - Converted to hours internally (`days * 24`)
+  - Still supported for backward compatibility
+
+**Response:**
+```json
+{
+  "total_dumps": 109,
+  "total_namespaces": 2,
+  "total_pods": 5,
+  "avg_memory_pct": 78.3,
+  "dumps_by_namespace": {
+    "default": 95,
+    "production": 14
+  },
+  "memory_timeline": [
+    {
+      "date": "2026-01-23 15:00",
+      "avg_memory": 76.5,
+      "max_memory": 89.2,
+      "dump_count": 12
+    }
+  ]
+}
+```
+
+**Time Grouping Logic:**
+
+For short time ranges (< 24 hours): Groups by hour
+```go
+if hours < 24 {
+    // Use substr to extract hour: "2026-01-23 15:00"
+    // Groups: 15:00-15:59, 16:00-16:59, etc.
+}
+```
+
+For longer time ranges (≥ 24 hours): Groups by day
+```go
+else {
+    // Use substr to extract date: "2026-01-23"
+    // Groups: entire days
+}
+```
+
+**Examples:**
+```bash
+# Last 15 minutes (default)
+GET /api/stats?hours=0.25
+
+# Last 7 days
+GET /api/stats?hours=168
+
+# Legacy format (still supported)
+GET /api/stats?days=7  # Converted to hours=168
+```
+
+**Breaking Change Note:**
+If you have external scripts calling `/api/stats?days=X`, they will continue to work but should be updated to use the `hours` parameter for consistency.
+
+### Upload Endpoint
+
+The dump server supports two upload formats:
+
+**New format (multipart/form-data with metadata):**
+```bash
+curl -X POST http://dumpserver:8080/api/upload \
+  -F "metadata={\"namespace\":\"default\",\"pod_name\":\"myapp-123\",\"memory_percent\":85}" \
+  -F "file=@heap.pb.gz"
+```
+
+**Legacy format (filename in query param):**
+```bash
+curl -X POST "http://dumpserver:8080/api/upload?filename=heap-default-myapp-20240115-120000-85pct.pb.gz" \
+  --data-binary @heap.pb.gz
+```
+
+The server automatically detects which format based on `Content-Type` header.
+
+### Prune Algorithm
+
+The prune endpoint intelligently removes old dumps while preserving restart boundaries:
+
+```
+1. Group dumps by pod_name
+2. For each pod:
+   a. Sort dumps chronologically by captured_at
+   b. Group dumps by restart_count
+   c. For each restart group (except current):
+      - If group has more than N dumps:
+        * Keep the last N dumps (closest to restart)
+        * Mark older dumps for deletion
+   d. If prune_current=true:
+      - Apply same logic to current restart group
+3. Delete marked dumps (files + DB records)
+```
+
+**Example:**
+```
+Restart 0: [dump1...dump30]  → Keep [dump28, dump29, dump30] (N=3)
+           ↓ Pod restarts (OOM)
+Restart 1: [dump31...dump50]  → Keep [dump48, dump49, dump50] (N=3)
+           ↓ Pod restarts (OOM)
+Restart 2: [dump51...dump100] → Keep all (current restart, no boundary yet)
+                                 Unless prune_current=true, then keep [dump98, dump99, dump100]
+```
+
+**Safety mechanisms:**
+- Requires `confirm=true` parameter
+- Never deletes dumps from current restart (unless `prune_current=true`)
+- Handles null restart_count conservatively
+- Returns detailed statistics about deletions
+- Partial success support (continues on errors)
+
+### Prune Nonexistent Pods
+
+**Implementation:** `cmd/dumpserver/main.go` (lines 231-293)
+
+The prune endpoint can optionally delete all dumps for pods that no longer exist in Kubernetes:
+
+**How it works:**
+1. Extract all unique namespaces from dump records
+2. For each namespace, query Kubernetes API for existing pods
+3. Build map of existing pods: `namespace/pod-name → true`
+4. For each pod in dump database:
+   - If not in existing pods map: delete all dumps for that pod
+   - Remove from further processing (won't be subject to restart-based pruning)
+
+**Requirements:**
+- Kubernetes client must be initialized (in-cluster config)
+- RBAC permissions to list pods in relevant namespaces (same as restart tracking)
+- 30-second timeout per namespace query
+
+**Error Handling:**
+- Continues on per-namespace failures (partial success)
+- Errors appended to `deleteErrors` array in response
+- Returns error message if k8sClient is nil
+
+**API Usage:**
+```bash
+# Prune dumps for all nonexistent pods
+curl -X POST "http://dumpserver:8080/api/prune?confirm=true&prune_nonexistent=true"
+
+# Combine with other prune options
+curl -X POST "http://dumpserver:8080/api/prune?confirm=true&keep=3&prune_current=true&prune_nonexistent=true"
+```
+
+**UI Integration:** `cmd/dumpserver/index.html` (lines 178-184)
+- Checkbox in Data Management modal
+- Unchecked by default (opt-in for safety)
+- Combined with other prune options in confirmation dialog
+
+**Use Cases:**
+- Clean up after deleting deployments
+- Remove dumps from scaled-down pods
+- Maintenance after cluster migrations
+- Automatic garbage collection
+
+### Flush Implementation
+
+The flush endpoint performs complete data deletion:
+
+**What gets deleted:**
+- All `.pb.gz` files in `/data/dumps/` directory
+- All rows from `dumps` table
+- All rows from `tags` table (if exists)
+- All rows from `annotations` table (if exists)
+- All rows from `schema_migrations` table
+
+**What is preserved:**
+- Database schema (table structure)
+- Database file itself (`/data/db/metadata.db`)
+- Directory structure (`/data/`, `/data/dumps/`, `/data/db/`)
+
+**Safety mechanisms:**
+- Requires `confirm=true` parameter
+- No selective deletion (all-or-nothing)
+- Returns count of deleted files
+- Partial success support
+
+## Restart Tracking Implementation
+
+### How It Works
+
+1. **Automatic Detection:**
+   - Dump server queries Kubernetes API on upload
+   - Gets pod status from `metadata.namespace` and `metadata.name`
+   - Extracts restart count from container status
+   - Skips oomwatcher sidecar container
+
+2. **RBAC Requirements:**
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oomwatcher-dumpserver
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+```
+
+3. **Database Storage:**
+- Stored in `restart_count` column (nullable integer)
+- NULL means restart count unknown (legacy dumps)
+- Indexed for efficient queries
+
+4. **UI Implementation:**
+- Groups dumps by pod when grouping is enabled
+- Detects restart boundaries (change in restart_count)
+- Inserts visual divider between restarts
+- Shows transition: "🔄 Pod Restart (0 → 1)"
+
+### Container Selection Logic
+
+```go
+func getRestartCount(namespace, podName string) *int {
+    // Query Kubernetes API
+    pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+
+    // Skip oomwatcher sidecar, get main app container
+    for _, container := range pod.Status.ContainerStatuses {
+        if container.Name == "oomwatcher" {
+            continue
+        }
+        count := int(container.RestartCount)
+        return &count
+    }
+
+    // Fallback to first container if no non-sidecar found
+    // ...
+}
+```
+
+## Pprof Integration
+
+### Architecture
+
+The dump server embeds `pprof` and serves heap dumps interactively:
+
+```
+User → Web UI → /pprof/{id}/ → Go pprof HTTP handler → Subprocess
+                                                           ↓
+                                              pprof -http=:0 dump.pb.gz
+```
+
+**Implementation:**
+- Spawns `go tool pprof -http=:0` subprocess per dump
+- Proxies requests to subprocess
+- Automatic cleanup on connection close
+- Single-use subprocess (security)
+
+**Container Size Impact:**
+- Base image: ~15MB
+- With Go toolchain: ~550MB
+- Trade-off: Convenience vs. image size
+
+### Subprocess Management
+
+```go
+// Start pprof subprocess
+cmd := exec.Command("go", "tool", "pprof", "-http=:"+port, dumpPath)
+cmd.Start()
+
+// Track for cleanup
+pprofServers[dumpID] = &pprofServer{
+    cmd:  cmd,
+    port: port,
+    url:  fmt.Sprintf("http://localhost:%d", port),
+}
+
+// Cleanup on connection close
+defer func() {
+    if ps.cmd != nil && ps.cmd.Process != nil {
+        ps.cmd.Process.Kill()
+    }
+    delete(pprofServers, dumpID)
+}()
+```
+
+**Security considerations:**
+- One subprocess per dump (no shared state)
+- Automatic cleanup prevents resource leaks
+- No persistent network listeners
+- Subprocess runs with server's permissions
+
+### Alternative Options Considered
+
+**Option 1: Client-side analysis** (not chosen)
+- User downloads dump and runs pprof locally
+- Pros: Small container, no server resources
+- Cons: Requires Go installed, poor UX
+
+**Option 2: Static HTML export** (not chosen)
+- Pre-generate pprof HTML on upload
+- Pros: Fast, no subprocess
+- Cons: No interactive features, large storage
+
+**Option 3: Embedded pprof** (chosen)
+- Spawn pprof subprocess on demand
+- Pros: Full interactivity, auto-cleanup
+- Cons: Larger container (~550MB)
+
+## Upgrade Guide
+
+### From Pre-SQLite Version
+
+**Before upgrading:**
+1. Backup existing dumps directory
+2. Note: Old dumps will remain accessible
+3. No data loss expected
+
+**Upgrade steps:**
+1. Update dump server deployment
+2. Database is created automatically on first run
+3. Existing dumps are **not** imported automatically
+4. New dumps will use database immediately
+
+**What changes:**
+- UI shows database-backed dumps
+- Old dumps (without DB records) are ignored by UI
+- Both old and new dumps coexist on filesystem
+- Restart tracking only for new dumps
+
+**Rollback procedure:**
+1. Redeploy old dump server version
+2. Database file will be ignored
+3. Old filesystem-based listing resumes
+
+### Migration Tool (Optional)
+
+To import existing dumps into database:
+
+```bash
+# Build migration tool
+go run cmd/migrate-dumps/main.go \
+  --dumps-dir=/data/dumps \
+  --db-path=/data/db/metadata.db
+
+# Dry run
+go run cmd/migrate-dumps/main.go --dry-run
+
+# Import
+go run cmd/migrate-dumps/main.go
+```
+
+**Note:** Migration tool is not included in main repository. Existing dumps without metadata cannot be fully imported (missing namespace, pod name, etc.).
+
+## Development Guide
+
+### Running Locally
+
+```bash
+# Start dump server
+go run cmd/dumpserver/main.go
+
+# Start sidecar (in separate terminal)
+go run cmd/oomwatcher/main.go
+```
+
+### Testing
+
+```bash
+# Unit tests
+go test ./...
+
+# Test migrations
+go test ./pkg/storage -run TestMigration
+
+# Integration test (requires K8s cluster)
+kubectl apply -f deploy/
+```
+
+### Adding New Features
+
+**Adding a new API endpoint:**
+1. Add handler function in `cmd/dumpserver/main.go`
+2. Register with `http.HandleFunc`
+3. Add to API reference in README.md
+4. Update UI if needed
+
+**Adding database columns:**
+1. Create new migration (see Migration System above)
+2. Update `Dump` struct in `pkg/storage/types.go`
+3. Update SQL queries in `pkg/storage/queries.go`
+4. Test with both old and new databases
+
+**Extending metadata:**
+1. Add field to `Dump` struct
+2. Update upload handler to accept new field
+3. Update sidecar to send new metadata
+4. Add migration if database column needed
+
+## Future Enhancements
+
+### Phase 3: Advanced Features (Planned)
+
+**Tagging and Annotations:**
+- Add comments to dumps via UI
+- Tag dumps with custom labels
+- Search by tags/comments
+
+**Export/Import:**
+- Export dumps with metadata
+- Import from backups
+- Dump sets for sharing
+
+**Alerting:**
+- Webhook notifications on high memory
+- Slack/email integration
+- Alert on repeated OOM patterns
+
+### Phase 4: Analysis Tools (Ideas)
+
+**Memory Trend Analysis:**
+- Chart memory growth over time
+- Predict OOM before it happens
+- Compare dumps from same pod
+
+**Diff View:**
+- Compare two dumps
+- Highlight allocation changes
+- Identify leak sources
+
+**Automatic Leak Detection:**
+- Analyze multiple dumps from same pod
+- Identify growing allocations
+- Suggest leak candidates
+
+## Security Considerations
+
+### API Endpoints
+
+**No authentication by default:**
+- Flush and prune endpoints have no auth
+- Production: Add reverse proxy with auth
+- Network policies recommended
+
+**RBAC for restart tracking:**
+- ClusterRole to read pods
+- Can be restricted to specific namespaces
+- Not required (restart tracking optional)
+
+### Data Handling
+
+**Heap dumps contain sensitive data:**
+- May include secrets, passwords, tokens
+- Access control at network level
+- Consider encryption at rest
+
+**Database access:**
+- SQLite file is unencrypted
+- Readable by anyone with filesystem access
+- PVC should have appropriate permissions
+
+## Troubleshooting
+
+### Database Issues
+
+**"database is locked":**
+- Multiple processes accessing same DB
+- Check for multiple dump server pods
+- Use `ReadWriteOnce` PVC
+
+**Migration fails:**
+- Check logs for specific error
+- Verify schema_migrations table exists
+- See Migration Troubleshooting above
+
+**Slow queries:**
+- Check for missing indexes
+- Analyze with `EXPLAIN QUERY PLAN`
+- Consider archiving old dumps
+
+### Restart Tracking
+
+**All restart counts show NULL:**
+- Check RBAC permissions
+- Verify ServiceAccount is correct
+- Check K8s API connectivity from pod
+
+**Restart count is 0 for restarted pods:**
+- oomwatcher sidecar being selected
+- Should skip containers named "oomwatcher"
+- Check container selection logic
+
+### Pprof Issues
+
+**"pprof not found":**
+- Go toolchain not in container
+- Use Dockerfile.dumpserver to build
+- Verify `go tool pprof` works
+
+**Subprocess not cleaning up:**
+- Check for orphaned processes
+- Verify connection close handlers
+- Review pprofServers map for leaks
+
+### UI Issues
+
+**Auto-refresh not working:**
+- Check browser console for JavaScript errors
+- Verify localStorage is enabled in browser
+- Try clearing localStorage and reloading:
+  ```javascript
+  // In browser console
+  localStorage.removeItem('autoRefresh');
+  location.reload();
+  ```
+
+**Charts not loading / "No data available":**
+- Check browser console for API errors
+- Verify stats API is responding: `GET /api/stats?hours=1`
+- Check server logs for SQL errors
+- Ensure dumps have valid `captured_at` timestamps:
+  ```bash
+  sqlite3 /data/db/metadata.db "SELECT COUNT(*) FROM dumps WHERE captured_at IS NULL"
+  ```
+
+**Memory Trend shows wrong time range:**
+- Check saved preference in localStorage:
+  ```javascript
+  // In browser console
+  localStorage.getItem('trendInterval');
+  ```
+- Reset to default (15 minutes):
+  ```javascript
+  localStorage.setItem('trendInterval', '0.25');
+  location.reload();
+  ```
+
+**Filters/settings not persisting:**
+- Browser localStorage disabled or full
+- Private/incognito mode (localStorage cleared on close)
+- Check browser storage quota:
+  ```javascript
+  // In browser console
+  navigator.storage.estimate().then(estimate => {
+    console.log(estimate.usage, estimate.quota);
+  });
+  ```

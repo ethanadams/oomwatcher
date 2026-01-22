@@ -1,0 +1,30 @@
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
+
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /app
+
+# Copy go mod files
+COPY go.mod ./
+RUN go mod download
+
+# Copy source code
+COPY . .
+
+# Build the binary
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-w -s" -o /dumpserver ./cmd/dumpserver
+
+# Final stage - includes Go toolchain and graphviz for pprof web UI
+FROM golang:1.24-alpine
+
+RUN apk --no-cache add ca-certificates graphviz
+
+COPY --from=builder /dumpserver /dumpserver
+
+# Create dumps directory
+RUN mkdir -p /dumps
+
+EXPOSE 8080
+
+ENTRYPOINT ["/dumpserver"]

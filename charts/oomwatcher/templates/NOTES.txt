@@ -1,0 +1,61 @@
+OOM Watcher has been deployed!
+
+{{- if .Values.dumpserver.enabled }}
+
+=== Dump Server ===
+
+Access the heap dump web UI:
+{{- if .Values.dumpserver.ingress.enabled }}
+{{- range $host := .Values.dumpserver.ingress.hosts }}
+  http{{ if $.Values.dumpserver.ingress.tls }}s{{ end }}://{{ $host.host }}
+{{- end }}
+{{- else if contains "NodePort" .Values.dumpserver.service.type }}
+  export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "oomwatcher.fullname" . }}-dumpserver)
+  export NODE_IP=$(kubectl get nodes --namespace {{ .Release.Namespace }} -o jsonpath="{.items[0].status.addresses[0].address}")
+  echo http://$NODE_IP:$NODE_PORT
+{{- else if contains "LoadBalancer" .Values.dumpserver.service.type }}
+  NOTE: It may take a few minutes for the LoadBalancer IP to be available.
+  kubectl get --namespace {{ .Release.Namespace }} svc {{ include "oomwatcher.fullname" . }}-dumpserver -w
+{{- else if contains "ClusterIP" .Values.dumpserver.service.type }}
+  kubectl port-forward --namespace {{ .Release.Namespace }} svc/{{ include "oomwatcher.fullname" . }}-dumpserver 8080:{{ .Values.dumpserver.service.port }}
+  Then open: http://localhost:8080
+{{- end }}
+
+Dump server URL for sidecars: http://{{ include "oomwatcher.fullname" . }}-dumpserver
+{{- end }}
+
+=== Adding OOM Watcher to Your Deployments ===
+
+1. Get the sidecar snippet:
+
+   kubectl get configmap {{ include "oomwatcher.fullname" . }}-sidecar-snippet -o jsonpath='{.data.sidecar\.yaml}'
+
+2. Get the required volumes:
+
+   kubectl get configmap {{ include "oomwatcher.fullname" . }}-sidecar-snippet -o jsonpath='{.data.volumes\.yaml}'
+
+3. Add the sidecar container and volume to your deployment.
+
+4. Ensure your Go app exposes pprof on port 5999:
+
+   import _ "net/http/pprof"
+
+   go func() {
+       http.ListenAndServe(":5999", nil)
+   }()
+
+=== Configuration ===
+
+Memory threshold: {{ .Values.oomwatcher.memoryThreshold }}%
+Poll interval:    {{ .Values.oomwatcher.pollInterval }}
+Cooldown period:  {{ .Values.oomwatcher.cooldownPeriod }}
+
+=== Analyzing Heap Dumps ===
+
+Download a dump from the web UI, then:
+
+  go tool pprof <heap-dump.pb.gz>
+
+Or with web UI:
+
+  go tool pprof -http=:8081 <heap-dump.pb.gz>

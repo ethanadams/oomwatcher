@@ -1,0 +1,34 @@
+---
+# ServiceAccount for oomwatcher dumpserver
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oomwatcher-dumpserver
+  namespace: default
+
+---
+# ClusterRole allowing dumpserver to read pod status across all namespaces
+# This is needed because dumpserver receives dumps from pods in any namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oomwatcher-pod-reader
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+
+---
+# ClusterRoleBinding to grant dumpserver ServiceAccount the pod-reader role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oomwatcher-pod-reader
+subjects:
+  - kind: ServiceAccount
+    name: oomwatcher-dumpserver
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: oomwatcher-pod-reader
+  apiGroup: rbac.authorization.k8s.io

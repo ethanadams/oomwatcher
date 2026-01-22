@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-go-app
+  labels:
+    app: my-go-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: my-go-app
+  template:
+    metadata:
+      labels:
+        app: my-go-app
+    spec:
+      containers:
+        # Your Go application
+        - name: app
+          image: your-registry/your-go-app:latest
+          ports:
+            - containerPort: 8080
+              name: http
+            - containerPort: 5999
+              name: pprof
+          env:
+            # Ensure your app exposes pprof on this port
+            - name: PPROF_PORT
+              value: "5999"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+
+        # OOM Watcher sidecar
+        - name: oomwatcher
+          image: ghcr.io/ethanadams/oomwatcher:latest
+          env:
+            - name: PPROF_URL
+              value: "http://localhost:5999"
+            - name: DUMP_SERVER_URL
+              value: "http://oomwatcher-dumpserver"  # Service name of the dump server
+            - name: MEMORY_THRESHOLD
+              value: "90"  # Capture dump at 90% memory usage
+            - name: POLL_INTERVAL
+              value: "5s"
+            - name: COOLDOWN_PERIOD
+              value: "60s"  # Minimum 60s between dumps
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "50m"
+          securityContext:
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: host-cgroup
+              mountPath: /host-cgroup
+              readOnly: true
+
+      volumes:
+        - name: host-cgroup
+          hostPath:
+            path: /sys/fs/cgroup
+            type: Directory

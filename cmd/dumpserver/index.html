@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Heap Dump Server</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        .group-header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+    </style>
+</head>
+<body class="bg-gray-100">
+    <div class="w-full px-4 py-8">
+        <!-- Header -->
+        <div class="mb-8 flex justify-between items-center">
+            <div>
+                <h1 class="text-4xl font-bold text-gray-800 mb-2">Heap Dump Server</h1>
+                <p class="text-gray-600">Memory profiling and analysis dashboard</p>
+            </div>
+            <button type="button" id="manage-data-button" class="bg-gray-700 hover:bg-gray-800 text-white font-medium py-2 px-6 rounded-lg flex items-center gap-2">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path>
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                </svg>
+                Manage Data
+            </button>
+        </div>
+
+        <!-- Stats Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8" id="stats-cards">
+            <div class="bg-white rounded-lg shadow p-6">
+                <div class="text-sm text-gray-600 mb-1">Total Dumps</div>
+                <div class="text-3xl font-bold text-gray-800" id="stat-total">{{len .Dumps}}</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-6">
+                <div class="text-sm text-gray-600 mb-1">Namespaces</div>
+                <div class="text-3xl font-bold text-blue-600" id="stat-namespaces">{{len .Namespaces}}</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-6">
+                <div class="text-sm text-gray-600 mb-1">Deployments</div>
+                <div class="text-3xl font-bold text-purple-600" id="stat-deployments">{{len .Deployments}}</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-6">
+                <div class="text-sm text-gray-600 mb-1">Avg Memory</div>
+                <div class="text-3xl font-bold text-red-600" id="stat-avg-memory">-</div>
+            </div>
+        </div>
+
+        <!-- Filters -->
+        <div class="bg-white rounded-lg shadow p-6 mb-8">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Search</label>
+                    <input type="text" id="search-input" placeholder="Search dumps..."
+                           class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Namespace</label>
+                    <select id="namespace-filter" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+                        <option value="">All Namespaces</option>
+                        {{range .Namespaces}}
+                        <option value="{{.}}">{{.}}</option>
+                        {{end}}
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Deployment</label>
+                    <select id="deployment-filter" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+                        <option value="">All Deployments</option>
+                        {{range .Deployments}}
+                        <option value="{{.}}">{{.}}</option>
+                        {{end}}
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Group By</label>
+                    <select id="group-by" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+                        <option value="none">No Grouping</option>
+                        <option value="namespace">Namespace</option>
+                        <option value="deployment">Deployment</option>
+                        <option value="pod" selected>Pod</option>
+                        <option value="date">Date</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Auto Refresh</label>
+                    <select id="auto-refresh" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+                        <option value="0">Off</option>
+                        <option value="30">30 seconds</option>
+                        <option value="60" selected>1 minute</option>
+                        <option value="120">2 minutes</option>
+                        <option value="300">5 minutes</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <!-- Charts -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+            <div class="bg-white rounded-lg shadow p-6">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-lg font-semibold" id="memory-trend-title">Memory Trend (15 Minutes)</h3>
+                    <select id="trend-interval" class="px-3 py-1 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+                        <option value="0.25" selected>15 Minutes</option>
+                        <option value="1">1 Hour</option>
+                        <option value="6">6 Hours</option>
+                        <option value="12">12 Hours</option>
+                        <option value="24">24 Hours</option>
+                        <option value="168">7 Days</option>
+                        <option value="720">30 Days</option>
+                    </select>
+                </div>
+                <div style="max-height: 300px;">
+                    <canvas id="memory-timeline-chart"></canvas>
+                </div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-6">
+                <h3 class="text-lg font-semibold mb-4">Dumps by Namespace</h3>
+                <div style="max-height: 300px;">
+                    <canvas id="namespace-chart"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Dumps List -->
+        <div class="bg-white rounded-lg shadow overflow-hidden overflow-x-auto">
+            <div class="px-6 py-4 border-b border-gray-200">
+                <h2 class="text-xl font-semibold text-gray-800">Heap Dumps</h2>
+            </div>
+            <div id="dumps-container">
+                <!-- Dumps will be rendered here by JavaScript -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Data Management Modal -->
+    <div id="data-management-modal" class="hidden fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-50">
+        <div class="bg-white rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+            <!-- Modal Header -->
+            <div class="bg-gray-700 text-white px-6 py-4 rounded-t-lg flex justify-between items-center">
+                <h2 class="text-xl font-semibold">Data Management</h2>
+                <button id="modal-close-x" class="text-gray-300 hover:text-white">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Modal Body -->
+            <div class="p-6 space-y-6">
+                <!-- Prune Section -->
+                <div class="border border-gray-200 rounded-lg p-5">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-2">Prune Dumps</h3>
+                    <p class="text-sm text-gray-600 mb-4">Remove old dumps to manage storage. Keep only the most recent N dumps before each restart boundary, and optionally prune current restart to keep only N most recent dumps overall.</p>
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Pod (leave empty for all)</label>
+                            <select id="prune-pod" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                                <option value="">All Pods</option>
+                                <!-- Will be populated by JavaScript -->
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Keep before each restart</label>
+                            <input type="number" id="prune-keep" value="3" min="0" max="100"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Number of dumps to keep before each restart boundary</p>
+                        </div>
+                        <div class="flex items-start">
+                            <input type="checkbox" id="prune-current" checked
+                                   class="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
+                            <label for="prune-current" class="ml-2 text-sm text-gray-700">
+                                Also prune current restart (keep only the N most recent dumps overall)
+                            </label>
+                        </div>
+                        <div class="flex items-start">
+                            <input type="checkbox" id="prune-nonexistent"
+                                   class="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
+                            <label for="prune-nonexistent" class="ml-2 text-sm text-gray-700">
+                                Prune dumps for pods that no longer exist
+                            </label>
+                        </div>
+                        <button type="button" id="prune-button" class="w-full bg-orange-600 hover:bg-orange-700 text-white font-medium py-3 px-4 rounded-lg transition">
+                            Prune Dumps
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Flush Section -->
+                <div class="border border-red-200 rounded-lg p-5 bg-red-50">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-2">Flush All Data</h3>
+                    <p class="text-sm text-gray-600 mb-4">⚠️ Permanently delete ALL heap dumps and clear the database. This cannot be undone.</p>
+                    <div class="space-y-4">
+                        <div class="bg-red-100 border border-red-300 rounded p-4 text-sm text-red-900">
+                            <strong>Warning:</strong> This will delete all dumps and database records permanently!
+                        </div>
+                        <button type="button" id="flush-button" class="w-full bg-red-600 hover:bg-red-700 text-white font-medium py-3 px-4 rounded-lg transition">
+                            Flush All Data
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Modal Footer -->
+            <div class="bg-gray-50 px-6 py-4 rounded-b-lg flex justify-end">
+                <button id="modal-close-button" class="bg-gray-200 hover:bg-gray-300 text-gray-700 font-medium py-2 px-6 rounded-lg transition">
+                    Close
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Prune Confirmation Modal -->
+    <div id="prune-confirm-modal" class="hidden fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-[60]">
+        <div class="bg-white rounded-lg shadow-xl max-w-md w-full mx-4">
+            <div class="p-6">
+                <h3 class="text-lg font-semibold text-gray-800 mb-4">Confirm Prune</h3>
+                <p id="prune-confirm-message" class="text-gray-700 mb-6"></p>
+                <div class="flex gap-3 justify-end">
+                    <button type="button" onclick="closePruneConfirmation()" class="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg font-medium">
+                        Cancel
+                    </button>
+                    <button type="button" onclick="executePrune()" class="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-medium">
+                        Prune
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Data from server
+        const dumps = {{.DumpsJSON}};
+        let filteredDumps = [...dumps];
+        let sortField = 'captured_at';
+        let sortDirection = 'desc';
+        let refreshTimer = null;
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            // Load saved auto-refresh preference
+            const savedRefresh = localStorage.getItem('autoRefresh');
+            if (savedRefresh !== null) {
+                document.getElementById('auto-refresh').value = savedRefresh;
+            }
+            setupAutoRefresh();
+
+            // Load saved trend interval preference
+            const savedInterval = localStorage.getItem('trendInterval');
+            if (savedInterval !== null) {
+                document.getElementById('trend-interval').value = savedInterval;
+            }
+            updateTrendTitle();
+            loadStats();
+            renderDumps();
+
+            // Event listeners
+            document.getElementById('search-input').addEventListener('input', filterDumps);
+            document.getElementById('namespace-filter').addEventListener('change', filterDumps);
+            document.getElementById('deployment-filter').addEventListener('change', filterDumps);
+            document.getElementById('group-by').addEventListener('change', renderDumps);
+            document.getElementById('auto-refresh').addEventListener('change', setupAutoRefresh);
+            document.getElementById('trend-interval').addEventListener('change', function() {
+                updateTrendTitle();
+                loadStats();
+            });
+
+            // Modal event listeners
+            const manageBtn = document.getElementById('manage-data-button');
+            const closeX = document.getElementById('modal-close-x');
+            const closeBtn = document.getElementById('modal-close-button');
+            const pruneBtn = document.getElementById('prune-button');
+            const flushBtn = document.getElementById('flush-button');
+
+            if (manageBtn) manageBtn.addEventListener('click', openDataManagementModal);
+            if (closeX) closeX.addEventListener('click', closeDataManagementModal);
+            if (closeBtn) closeBtn.addEventListener('click', closeDataManagementModal);
+            if (pruneBtn) {
+                pruneBtn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    showPruneConfirmation();
+                });
+            }
+            if (flushBtn) flushBtn.addEventListener('click', flushData);
+        });
+
+        function setupAutoRefresh() {
+            // Clear existing timer
+            if (refreshTimer) {
+                clearInterval(refreshTimer);
+                refreshTimer = null;
+            }
+
+            const select = document.getElementById('auto-refresh');
+            const interval = parseInt(select.value, 10);
+
+            // Save preference
+            localStorage.setItem('autoRefresh', interval);
+
+            // Start new timer if interval > 0
+            if (interval > 0) {
+                refreshTimer = setInterval(() => {
+                    location.reload();
+                }, interval * 1000);
+            }
+        }
+
+        function updateTrendTitle() {
+            const select = document.getElementById('trend-interval');
+            const selectedText = select.options[select.selectedIndex].text;
+
+            // Save preference
+            localStorage.setItem('trendInterval', select.value);
+
+            // Update title
+            document.getElementById('memory-trend-title').textContent = 'Memory Trend (' + selectedText + ')';
+        }
+
+        function loadStats() {
+            const hours = parseFloat(document.getElementById('trend-interval').value);
+            fetch('/api/stats?hours=' + hours)
+                .then(async r => {
+                    if (!r.ok) {
+                        const errorText = await r.text();
+                        console.error('Stats API error response:', errorText);
+                        throw new Error('Stats API returned ' + r.status + ': ' + errorText);
+                    }
+                    return r.json();
+                })
+                .then(data => {
+                    document.getElementById('stat-total').textContent = data.total_dumps || 0;
+                    document.getElementById('stat-namespaces').textContent = data.total_namespaces || 0;
+                    document.getElementById('stat-avg-memory').textContent = (data.avg_memory_pct || 0).toFixed(1) + '%';
+
+                    renderCharts(data);
+                })
+                .catch(err => {
+                    console.error('Failed to load stats:', err);
+                    // Show error message in chart areas
+                    const errorMsg = '<div class="p-4 text-center text-red-600 text-sm">Failed to load stats: ' + err.message + '</div>';
+                    document.getElementById('memory-timeline-chart').parentElement.innerHTML = errorMsg;
+                    document.getElementById('namespace-chart').parentElement.innerHTML = errorMsg;
+                });
+        }
+
+        function renderCharts(stats) {
+            // Memory Timeline Chart
+            const timelineCanvas = document.getElementById('memory-timeline-chart');
+            const timeline = stats.memory_timeline || [];
+
+            if (timeline.length === 0) {
+                timelineCanvas.parentElement.innerHTML =
+                    '<div class="p-8 text-center text-gray-500">No data available. Upload heap dumps to see trends.</div>';
+            } else {
+                new Chart(timelineCanvas, {
+                    type: 'line',
+                    data: {
+                        labels: timeline.map(p => p.date),
+                        datasets: [{
+                            label: 'Avg Memory %',
+                            data: timeline.map(p => p.avg_memory),
+                            borderColor: 'rgb(59, 130, 246)',
+                            backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                            tension: 0.4,
+                            fill: true
+                        }, {
+                            label: 'Max Memory %',
+                            data: timeline.map(p => p.max_memory),
+                            borderColor: 'rgb(239, 68, 68)',
+                            backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                            tension: 0.4,
+                            fill: false
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: {
+                                display: true,
+                                position: 'top'
+                            }
+                        },
+                        scales: {
+                            y: {
+                                beginAtZero: true,
+                                max: 100,
+                                title: {
+                                    display: true,
+                                    text: 'Memory %'
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Namespace Pie Chart
+            const nsCanvas = document.getElementById('namespace-chart');
+            const nsData = stats.dumps_by_namespace || {};
+            const nsCount = Object.keys(nsData).length;
+
+            if (nsCount === 0) {
+                nsCanvas.parentElement.innerHTML =
+                    '<div class="p-8 text-center text-gray-500">No data available. Upload heap dumps to see distribution.</div>';
+            } else {
+                const colors = ['#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#6366f1'];
+                new Chart(nsCanvas, {
+                    type: 'doughnut',
+                    data: {
+                        labels: Object.keys(nsData),
+                        datasets: [{
+                            data: Object.values(nsData),
+                            backgroundColor: colors
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: {
+                                position: 'right'
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        function filterDumps() {
+            const search = document.getElementById('search-input').value.trim().toLowerCase();
+            const namespace = document.getElementById('namespace-filter').value;
+            const deployment = document.getElementById('deployment-filter').value;
+
+            filteredDumps = dumps.filter(d => {
+                const matchSearch = !search || (
+                    (d.filename && d.filename.toLowerCase().includes(search)) ||
+                    (d.pod_name && d.pod_name.toLowerCase().includes(search)) ||
+                    (d.namespace && d.namespace.toLowerCase().includes(search)) ||
+                    (d.deployment_name && d.deployment_name.toLowerCase().includes(search))
+                );
+                const matchNamespace = !namespace || d.namespace === namespace;
+                const matchDeployment = !deployment || d.deployment_name === deployment;
+                return matchSearch && matchNamespace && matchDeployment;
+            });
+
+            renderDumps();
+        }
+
+        function sortDumps(field) {
+            if (sortField === field) {
+                // Toggle direction if clicking same field
+                sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
+            } else {
+                // New field, default to ascending
+                sortField = field;
+                sortDirection = 'asc';
+            }
+            renderDumps();
+        }
+
+        function renderDumps() {
+            const container = document.getElementById('dumps-container');
+            const groupBy = document.getElementById('group-by').value;
+
+            if (filteredDumps.length === 0) {
+                container.innerHTML = '<div class="p-8 text-center text-gray-500">No dumps found</div>';
+                return;
+            }
+
+            // Sort dumps
+            const sorted = [...filteredDumps].sort((a, b) => {
+                let aVal = a[sortField];
+                let bVal = b[sortField];
+
+                // Handle different types
+                if (sortField === 'captured_at') {
+                    aVal = new Date(aVal);
+                    bVal = new Date(bVal);
+                } else if (typeof aVal === 'string') {
+                    aVal = aVal.toLowerCase();
+                    bVal = bVal.toLowerCase();
+                }
+
+                if (aVal < bVal) return sortDirection === 'asc' ? -1 : 1;
+                if (aVal > bVal) return sortDirection === 'asc' ? 1 : -1;
+                return 0;
+            });
+
+            let html = '';
+
+            if (groupBy === 'none') {
+                html = renderFlatList(sorted);
+            } else if (groupBy === 'namespace') {
+                html = renderGrouped(sorted, 'namespace', 'Namespace');
+            } else if (groupBy === 'deployment') {
+                html = renderGrouped(sorted, 'deployment_name', 'Deployment');
+            } else if (groupBy === 'pod') {
+                html = renderGroupedByPod(sorted);
+            } else if (groupBy === 'date') {
+                html = renderGroupedByDate(sorted);
+            }
+
+            container.innerHTML = html;
+        }
+
+        function renderFlatList(dumps) {
+            const sortIcon = (field) => {
+                if (sortField !== field) return ' <span class="text-gray-400">↕</span>';
+                return sortDirection === 'asc' ? ' <span class="text-blue-600">↑</span>' : ' <span class="text-blue-600">↓</span>';
+            };
+
+            let html = '<table class="w-full divide-y divide-gray-200">';
+            html += '<thead class="bg-gray-50">';
+            html += '<tr>';
+            html += `<th onclick="sortDumps('filename')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Filename${sortIcon('filename')}</th>`;
+            html += `<th onclick="sortDumps('namespace')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Namespace${sortIcon('namespace')}</th>`;
+            html += `<th onclick="sortDumps('pod_name')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Pod${sortIcon('pod_name')}</th>`;
+            html += `<th onclick="sortDumps('restart_count')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Restart${sortIcon('restart_count')}</th>`;
+            html += `<th onclick="sortDumps('memory_percent')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Memory %${sortIcon('memory_percent')}</th>`;
+            html += `<th onclick="sortDumps('file_size')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Size${sortIcon('file_size')}</th>`;
+            html += `<th onclick="sortDumps('captured_at')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Time${sortIcon('captured_at')}</th>`;
+            html += '<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>';
+            html += '</tr></thead><tbody class="bg-white divide-y divide-gray-200">';
+
+            dumps.forEach(dump => {
+                html += '<tr class="hover:bg-gray-50">';
+                html += `<td class="px-6 py-4 text-sm text-gray-900 font-mono">${dump.filename}</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${dump.namespace}</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${dump.pod_name}</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${dump.restart_count !== null && dump.restart_count !== undefined ? dump.restart_count : '-'}</td>`;
+                html += `<td class="px-6 py-4 text-sm font-semibold ${getMemoryColor(dump.memory_percent)}">${dump.memory_percent.toFixed(1)}%</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${formatSize(dump.file_size)}</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${formatTime(dump.captured_at)}</td>`;
+                html += `<td class="px-6 py-4 text-sm space-x-2">`;
+                html += `<a href="/pprof/${dump.file_path}/" target="_blank" class="text-blue-600 hover:text-blue-800 font-medium">View</a>`;
+                html += `<a href="/files/${dump.id}" class="text-gray-600 hover:text-gray-800 font-medium">Download</a>`;
+                html += `</td></tr>`;
+            });
+
+            html += '</tbody></table>';
+            return html;
+        }
+
+        function renderGrouped(dumps, field, label) {
+            const groups = {};
+            dumps.forEach(dump => {
+                const key = dump[field] || 'Unknown';
+                if (!groups[key]) groups[key] = [];
+                groups[key].push(dump);
+            });
+
+            let html = '';
+            Object.keys(groups).sort().forEach(key => {
+                html += `<div class="border-b border-gray-200">`;
+                html += `<div class="group-header px-6 py-4 text-white font-semibold flex justify-between items-center">`;
+                html += `<span>${label}: ${key}</span>`;
+                html += `<span class="bg-white bg-opacity-20 px-3 py-1 rounded-full text-sm">${groups[key].length} dumps</span>`;
+                html += `</div>`;
+                html += renderFlatList(groups[key]);
+                html += `</div>`;
+            });
+
+            return html;
+        }
+
+        function renderGroupedByPod(dumps) {
+            const groups = {};
+            dumps.forEach(dump => {
+                const key = dump.pod_name || 'Unknown';
+                if (!groups[key]) groups[key] = [];
+                groups[key].push(dump);
+            });
+
+            let html = '';
+            Object.keys(groups).sort().forEach(podName => {
+                const podDumps = groups[podName];
+
+                html += `<div class="border-b border-gray-200">`;
+                html += `<div class="group-header px-6 py-4 text-white font-semibold flex justify-between items-center">`;
+                html += `<span>Pod: ${podName}</span>`;
+                html += `<span class="bg-white bg-opacity-20 px-3 py-1 rounded-full text-sm">${podDumps.length} dumps</span>`;
+                html += `</div>`;
+
+                // Render with restart boundaries
+                html += renderPodDumpsWithRestarts(podDumps);
+                html += `</div>`;
+            });
+
+            return html;
+        }
+
+        function renderPodDumpsWithRestarts(dumps) {
+            const sortIcon = (field) => {
+                if (sortField !== field) return ' <span class="text-gray-400">↕</span>';
+                return sortDirection === 'asc' ? ' <span class="text-blue-600">↑</span>' : ' <span class="text-blue-600">↓</span>';
+            };
+
+            let html = '<table class="w-full divide-y divide-gray-200">';
+            html += '<thead class="bg-gray-50">';
+            html += '<tr>';
+            html += `<th onclick="sortDumps('filename')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Filename${sortIcon('filename')}</th>`;
+            html += `<th onclick="sortDumps('namespace')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Namespace${sortIcon('namespace')}</th>`;
+            html += `<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Restart</th>`;
+            html += `<th onclick="sortDumps('memory_percent')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Memory %${sortIcon('memory_percent')}</th>`;
+            html += `<th onclick="sortDumps('file_size')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Size${sortIcon('file_size')}</th>`;
+            html += `<th onclick="sortDumps('captured_at')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Time${sortIcon('captured_at')}</th>`;
+            html += '<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>';
+            html += '</tr></thead><tbody class="bg-white divide-y divide-gray-200">';
+
+            let lastRestartCount = null;
+            dumps.forEach((dump, index) => {
+                const currentRestart = dump.restart_count !== null && dump.restart_count !== undefined ? dump.restart_count : null;
+
+                // Add restart boundary marker if restart count changed
+                if (index > 0 && currentRestart !== null && lastRestartCount !== null && currentRestart !== lastRestartCount) {
+                    html += '<tr class="bg-red-50 border-t-4 border-red-500">';
+                    html += '<td colspan="7" class="px-6 py-3 text-center text-sm font-bold text-red-700">';
+                    html += `🔄 Pod Restart (${lastRestartCount} → ${currentRestart})`;
+                    html += '</td></tr>';
+                }
+
+                html += '<tr class="hover:bg-gray-50">';
+                html += `<td class="px-6 py-4 text-sm text-gray-900 font-mono">${dump.filename}</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${dump.namespace}</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${currentRestart !== null ? currentRestart : '-'}</td>`;
+                html += `<td class="px-6 py-4 text-sm font-semibold ${getMemoryColor(dump.memory_percent)}">${dump.memory_percent.toFixed(1)}%</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${formatSize(dump.file_size)}</td>`;
+                html += `<td class="px-6 py-4 text-sm text-gray-600">${formatTime(dump.captured_at)}</td>`;
+                html += `<td class="px-6 py-4 text-sm space-x-2">`;
+                html += `<a href="/pprof/${dump.file_path}/" target="_blank" class="text-blue-600 hover:text-blue-800 font-medium">View</a>`;
+                html += `<a href="/files/${dump.id}" class="text-gray-600 hover:text-gray-800 font-medium">Download</a>`;
+                html += `</td></tr>`;
+
+                lastRestartCount = currentRestart;
+            });
+
+            html += '</tbody></table>';
+            return html;
+        }
+
+        function renderGroupedByDate(dumps) {
+            const groups = { 'Today': [], 'Yesterday': [], 'This Week': [], 'Older': [] };
+            const now = new Date();
+            const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+            const yesterday = new Date(today);
+            yesterday.setDate(yesterday.getDate() - 1);
+            const weekAgo = new Date(today);
+            weekAgo.setDate(weekAgo.getDate() - 7);
+
+            dumps.forEach(dump => {
+                const date = new Date(dump.captured_at);
+                if (date >= today) groups['Today'].push(dump);
+                else if (date >= yesterday) groups['Yesterday'].push(dump);
+                else if (date >= weekAgo) groups['This Week'].push(dump);
+                else groups['Older'].push(dump);
+            });
+
+            let html = '';
+            ['Today', 'Yesterday', 'This Week', 'Older'].forEach(key => {
+                if (groups[key].length > 0) {
+                    html += `<div class="border-b border-gray-200">`;
+                    html += `<div class="group-header px-6 py-4 text-white font-semibold flex justify-between items-center">`;
+                    html += `<span>${key}</span>`;
+                    html += `<span class="bg-white bg-opacity-20 px-3 py-1 rounded-full text-sm">${groups[key].length} dumps</span>`;
+                    html += `</div>`;
+                    html += renderFlatList(groups[key]);
+                    html += `</div>`;
+                }
+            });
+
+            return html;
+        }
+
+        function getMemoryColor(pct) {
+            if (pct >= 90) return 'text-red-600';
+            if (pct >= 80) return 'text-orange-600';
+            if (pct >= 70) return 'text-yellow-600';
+            return 'text-green-600';
+        }
+
+        function formatSize(bytes) {
+            const units = ['B', 'KB', 'MB', 'GB'];
+            let size = bytes;
+            let unitIndex = 0;
+            while (size >= 1024 && unitIndex < units.length - 1) {
+                size /= 1024;
+                unitIndex++;
+            }
+            return size.toFixed(1) + ' ' + units[unitIndex];
+        }
+
+        function formatTime(timestamp) {
+            const date = new Date(timestamp);
+            return date.toLocaleString('en-US', {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                timeZone: 'UTC',
+                timeZoneName: 'short'
+            });
+        }
+
+        function populatePodDropdown() {
+            const podSelect = document.getElementById('prune-pod');
+            const pods = new Set();
+
+            dumps.forEach(dump => {
+                if (dump.pod_name) {
+                    pods.add(dump.pod_name);
+                }
+            });
+
+            // Clear existing options except "All Pods"
+            podSelect.innerHTML = '<option value="">All Pods</option>';
+
+            // Add pod options sorted
+            Array.from(pods).sort().forEach(pod => {
+                const option = document.createElement('option');
+                option.value = pod;
+                option.textContent = pod;
+                podSelect.appendChild(option);
+            });
+        }
+
+        function openDataManagementModal() {
+            populatePodDropdown();
+            document.getElementById('data-management-modal').classList.remove('hidden');
+        }
+
+        function closeDataManagementModal() {
+            document.getElementById('data-management-modal').classList.add('hidden');
+        }
+
+        // Close modal when clicking outside
+        document.addEventListener('click', function(event) {
+            const dataModal = document.getElementById('data-management-modal');
+            const confirmModal = document.getElementById('prune-confirm-modal');
+            if (event.target === dataModal) {
+                closeDataManagementModal();
+            }
+            if (event.target === confirmModal) {
+                closePruneConfirmation();
+            }
+        });
+
+        // Close modal on Escape key
+        document.addEventListener('keydown', function(event) {
+            if (event.key === 'Escape') {
+                const confirmModal = document.getElementById('prune-confirm-modal');
+                if (!confirmModal.classList.contains('hidden')) {
+                    closePruneConfirmation();
+                } else {
+                    closeDataManagementModal();
+                }
+            }
+        });
+
+        function showPruneConfirmation() {
+            const podName = document.getElementById('prune-pod').value;
+            const keep = document.getElementById('prune-keep').value;
+            const pruneCurrent = document.getElementById('prune-current').checked;
+            const pruneNonexistent = document.getElementById('prune-nonexistent').checked;
+
+            const podMsg = podName ? `pod "${podName}"` : 'all pods';
+            let confirmMsg = `Prune dumps from ${podMsg}, keeping only ${keep} dumps before each restart`;
+            if (pruneCurrent) {
+                confirmMsg += ` and ${keep} most recent dumps overall`;
+            }
+            if (pruneNonexistent) {
+                confirmMsg += '. Also prune dumps for pods that no longer exist';
+            }
+            confirmMsg += '?';
+
+            // Store values for execution
+            window.pruneParams = { podName, keep, pruneCurrent, pruneNonexistent };
+
+            // Show confirmation dialog
+            document.getElementById('prune-confirm-message').textContent = confirmMsg;
+            document.getElementById('prune-confirm-modal').classList.remove('hidden');
+        }
+
+        function closePruneConfirmation() {
+            document.getElementById('prune-confirm-modal').classList.add('hidden');
+        }
+
+        async function executePrune() {
+            closePruneConfirmation();
+
+            try {
+                const { podName, keep, pruneCurrent, pruneNonexistent } = window.pruneParams;
+
+                let url = `/api/prune?confirm=true&keep=${keep}`;
+                if (podName) {
+                    url += `&pod_name=${encodeURIComponent(podName)}`;
+                }
+                if (pruneCurrent) {
+                    url += `&prune_current=true`;
+                }
+                if (pruneNonexistent) {
+                    url += `&prune_nonexistent=true`;
+                }
+
+                const response = await fetch(url, { method: 'POST' });
+
+                if (!response.ok) {
+                    const text = await response.text();
+                    console.error('Prune failed:', text);
+                    alert('Prune failed: ' + text);
+                    return;
+                }
+
+                const result = await response.json();
+                closeDataManagementModal();
+                const msg = `Pruned ${result.deleted_dumps} dumps (${(result.deleted_bytes / 1024 / 1024).toFixed(1)} MB)\n` +
+                            `Deleted by pod: ${JSON.stringify(result.deleted_by_pod, null, 2)}`;
+                alert(msg);
+                location.reload();
+            } catch (error) {
+                console.error('Prune error:', error);
+                alert('Prune failed: ' + error.message);
+            }
+        }
+
+        async function flushData() {
+            const confirmMsg = '⚠️ WARNING: This will PERMANENTLY DELETE ALL heap dumps and database records!\n\n' +
+                              'This action CANNOT be undone!\n\n' +
+                              'Type "DELETE ALL" to confirm:';
+
+            const userInput = prompt(confirmMsg);
+
+            if (userInput !== 'DELETE ALL') {
+                alert('Flush cancelled. You must type "DELETE ALL" exactly to confirm.');
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/flush?confirm=true', { method: 'POST' });
+
+                if (!response.ok) {
+                    const text = await response.text();
+                    alert('Flush failed: ' + text);
+                    return;
+                }
+
+                const result = await response.json();
+                closeDataManagementModal();
+                alert(`Flushed ${result.deleted_files} dump files`);
+                location.reload();
+            } catch (error) {
+                alert('Flush failed: ' + error.message);
+            }
+        }
+    </script>
+</body>
+</html>

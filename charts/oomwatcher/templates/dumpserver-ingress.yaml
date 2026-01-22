@@ -1,0 +1,41 @@
+{{- if and .Values.dumpserver.enabled .Values.dumpserver.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "oomwatcher.fullname" . }}-dumpserver
+  labels:
+    {{- include "oomwatcher.dumpserver.labels" . | nindent 4 }}
+  {{- with .Values.dumpserver.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.dumpserver.ingress.className }}
+  ingressClassName: {{ .Values.dumpserver.ingress.className }}
+  {{- end }}
+  {{- if .Values.dumpserver.ingress.tls }}
+  tls:
+    {{- range .Values.dumpserver.ingress.tls }}
+    - hosts:
+        {{- range .hosts }}
+        - {{ . | quote }}
+        {{- end }}
+      secretName: {{ .secretName }}
+    {{- end }}
+  {{- end }}
+  rules:
+    {{- range .Values.dumpserver.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "oomwatcher.fullname" $ }}-dumpserver
+                port:
+                  name: http
+          {{- end }}
+    {{- end }}
+{{- end }}

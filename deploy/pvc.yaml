@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: oomwatcher-data-pvc
+  labels:
+    app: oomwatcher-dumpserver
+spec:
+  accessModes:
+    - ReadWriteMany  # RWX for sharing between pods
+  resources:
+    requests:
+      storage: 10Gi
+  # Uncomment and set your storage class if needed
+  # storageClassName: your-storage-class
