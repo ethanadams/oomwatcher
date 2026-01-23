@@ -176,16 +176,228 @@
                                 Also prune current restart (keep only the N most recent dumps overall)
                             </label>
                         </div>
-                        <div class="flex items-start">
-                            <input type="checkbox" id="prune-nonexistent"
-                                   class="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
-                            <label for="prune-nonexistent" class="ml-2 text-sm text-gray-700">
-                                Prune dumps for pods that no longer exist
-                            </label>
-                        </div>
                         <button type="button" id="prune-button" class="w-full bg-orange-600 hover:bg-orange-700 text-white font-medium py-3 px-4 rounded-lg transition">
                             Prune Dumps
                         </button>
+                    </div>
+                </div>
+
+                <!-- Auto-Pruner Configuration Section -->
+                <div class="border border-blue-200 rounded-lg p-5 bg-blue-50">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-2">Auto-Pruner Configuration</h3>
+                    <p class="text-sm text-gray-600 mb-4">Configure automatic pruning to run in the background at regular intervals.</p>
+
+                    <div id="pruner-config-loading" class="text-center py-4">
+                        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
+                        <p class="text-sm text-gray-600 mt-2">Loading configuration...</p>
+                    </div>
+
+                    <div id="pruner-config-form" class="hidden space-y-4">
+                        <!-- Enabled -->
+                        <div class="flex items-start">
+                            <input type="checkbox" id="pruner-enabled"
+                                   class="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
+                            <label for="pruner-enabled" class="ml-2 text-sm font-medium text-gray-700">
+                                Enable automatic pruning
+                            </label>
+                        </div>
+
+                        <!-- Interval -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Run interval (minutes)</label>
+                            <input type="number" id="pruner-interval" value="60" min="1" max="10080"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">How often to run automatic pruning (1-10080 minutes)</p>
+                        </div>
+
+                        <!-- Retention Strategy -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Retention strategy</label>
+                            <select id="pruner-strategy"
+                                    class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                                <option value="hybrid">Hybrid (count + age + size)</option>
+                                <option value="count">Count-based (keep N per restart)</option>
+                                <option value="age">Age-based (delete older than N days)</option>
+                                <option value="size">Size-based (keep total under N MB)</option>
+                            </select>
+                        </div>
+
+                        <!-- Keep Before Restart -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Keep before each restart</label>
+                            <input type="number" id="pruner-keep-restart" value="3" min="0" max="100"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Number of dumps to keep before each restart boundary</p>
+                        </div>
+
+                        <!-- Prune Current Restart -->
+                        <div class="flex items-start">
+                            <input type="checkbox" id="pruner-prune-current" checked
+                                   class="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
+                            <label for="pruner-prune-current" class="ml-2 text-sm text-gray-700">
+                                Also prune current restart
+                            </label>
+                        </div>
+
+                        <!-- Max Age Days -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Max age (days, optional)</label>
+                            <input type="number" id="pruner-max-age" placeholder="Leave empty for no limit" min="1"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Delete dumps older than this many days</p>
+                        </div>
+
+                        <!-- Max Total Size -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Max total size (MB, optional)</label>
+                            <input type="number" id="pruner-max-size" placeholder="Leave empty for no limit" min="1"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Keep total dump storage under this size</p>
+                        </div>
+
+                        <!-- Min Dumps Per Pod -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Minimum dumps per pod</label>
+                            <input type="number" id="pruner-min-dumps" value="1" min="0" max="100"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Always keep at least this many dumps per pod</p>
+                        </div>
+
+                        <!-- Max Deletes Per Run -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Max deletes per run (optional)</label>
+                            <input type="number" id="pruner-max-deletes" placeholder="Leave empty for no limit" min="1"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Limit number of dumps deleted in a single run</p>
+                        </div>
+
+                        <!-- Dry Run -->
+                        <div class="flex items-start">
+                            <input type="checkbox" id="pruner-dry-run"
+                                   class="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
+                            <label for="pruner-dry-run" class="ml-2 text-sm text-gray-700">
+                                Dry run mode (log actions without deleting)
+                            </label>
+                        </div>
+
+                        <!-- Filters -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Namespace filter (optional)</label>
+                            <input type="text" id="pruner-namespace-filter" placeholder="e.g., default,production"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Comma-separated list of namespaces to prune</p>
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Pod filter (optional)</label>
+                            <input type="text" id="pruner-pod-filter" placeholder="e.g., myapp-*,worker-*"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                            <p class="text-xs text-gray-500 mt-1">Comma-separated list of pod patterns to prune</p>
+                        </div>
+
+                        <!-- Status Display -->
+                        <div id="pruner-status" class="hidden bg-gray-100 rounded p-4 text-sm">
+                            <div class="grid grid-cols-2 gap-2">
+                                <div><strong>Last run:</strong> <span id="pruner-last-run">Never</span></div>
+                                <div><strong>Deleted:</strong> <span id="pruner-last-deleted">0 dumps</span></div>
+                                <div class="col-span-2"><strong>Status:</strong> <span id="pruner-last-error" class="text-green-600">OK</span></div>
+                            </div>
+                        </div>
+
+                        <!-- Action Buttons -->
+                        <div class="flex gap-3">
+                            <button type="button" id="pruner-test-button"
+                                    class="flex-1 bg-gray-600 hover:bg-gray-700 text-white font-medium py-3 px-4 rounded-lg transition">
+                                Test Configuration (Dry Run)
+                            </button>
+                            <button type="button" id="pruner-save-button"
+                                    class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 px-4 rounded-lg transition">
+                                Save Configuration
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Nonexistent Pod Cleanup Section -->
+                <div class="border border-green-200 rounded-lg p-5 bg-green-50">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-2">Nonexistent Pod Cleanup</h3>
+                    <p class="text-sm text-gray-600 mb-4">Automatically remove dumps for pods that have been deleted from Kubernetes.</p>
+
+                    <div id="cleanup-config-loading" class="text-center py-4">
+                        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-green-600 mx-auto"></div>
+                        <p class="text-sm text-gray-600 mt-2">Loading configuration...</p>
+                    </div>
+
+                    <div id="cleanup-config-form" class="hidden space-y-4">
+                        <!-- Enabled -->
+                        <div class="flex items-start">
+                            <input type="checkbox" id="cleanup-enabled"
+                                   class="mt-1 h-4 w-4 text-green-600 border-gray-300 rounded focus:ring-green-500">
+                            <label for="cleanup-enabled" class="ml-2 text-sm font-medium text-gray-700">
+                                Enable automatic cleanup
+                            </label>
+                        </div>
+
+                        <!-- Interval -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Run interval (minutes)</label>
+                            <input type="number" id="cleanup-interval" value="1440" min="1" max="10080"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                            <p class="text-xs text-gray-500 mt-1">How often to check for nonexistent pods (default: 1440 = 24 hours)</p>
+                        </div>
+
+                        <!-- Minimum Age -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Minimum age (hours, optional)</label>
+                            <input type="number" id="cleanup-min-age" placeholder="e.g., 24" min="1" max="8760"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                            <p class="text-xs text-gray-500 mt-1">Only delete dumps for nonexistent pods if most recent dump is older than this (empty = no age check)</p>
+                        </div>
+
+                        <!-- Filters -->
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Namespace filter (optional)</label>
+                            <input type="text" id="cleanup-namespace-filter" placeholder="e.g., default,production"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                            <p class="text-xs text-gray-500 mt-1">Comma-separated list of namespaces to check (empty = all)</p>
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Pod filter (optional)</label>
+                            <input type="text" id="cleanup-pod-filter" placeholder="e.g., myapp-*,worker-*"
+                                   class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                            <p class="text-xs text-gray-500 mt-1">Comma-separated list of pod patterns (empty = all)</p>
+                        </div>
+
+                        <!-- Dry Run -->
+                        <div class="flex items-start">
+                            <input type="checkbox" id="cleanup-dry-run"
+                                   class="mt-1 h-4 w-4 text-green-600 border-gray-300 rounded focus:ring-green-500">
+                            <label for="cleanup-dry-run" class="ml-2 text-sm text-gray-700">
+                                Dry run mode (log actions without deleting)
+                            </label>
+                        </div>
+
+                        <!-- Status Display -->
+                        <div id="cleanup-status" class="hidden bg-gray-100 rounded p-4 text-sm">
+                            <div class="grid grid-cols-2 gap-2">
+                                <div><strong>Last run:</strong> <span id="cleanup-last-run">Never</span></div>
+                                <div><strong>Deleted:</strong> <span id="cleanup-last-deleted">0 dumps</span></div>
+                                <div class="col-span-2"><strong>Status:</strong> <span id="cleanup-last-error" class="text-green-600">OK</span></div>
+                            </div>
+                        </div>
+
+                        <!-- Action Buttons -->
+                        <div class="flex gap-3">
+                            <button type="button" id="cleanup-test-button"
+                                    class="flex-1 bg-gray-600 hover:bg-gray-700 text-white font-medium py-3 px-4 rounded-lg transition">
+                                Test Configuration (Dry Run)
+                            </button>
+                            <button type="button" id="cleanup-save-button"
+                                    class="flex-1 bg-green-600 hover:bg-green-700 text-white font-medium py-3 px-4 rounded-lg transition">
+                                Save Configuration
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -288,6 +500,8 @@
             if (flushBtn) flushBtn.addEventListener('click', flushData);
         });
 
+        let refreshPaused = false;
+
         function setupAutoRefresh() {
             // Clear existing timer
             if (refreshTimer) {
@@ -301,12 +515,25 @@
             // Save preference
             localStorage.setItem('autoRefresh', interval);
 
-            // Start new timer if interval > 0
-            if (interval > 0) {
+            // Start new timer if interval > 0 and not paused
+            if (interval > 0 && !refreshPaused) {
                 refreshTimer = setInterval(() => {
                     location.reload();
                 }, interval * 1000);
             }
+        }
+
+        function pauseAutoRefresh() {
+            refreshPaused = true;
+            if (refreshTimer) {
+                clearInterval(refreshTimer);
+                refreshTimer = null;
+            }
+        }
+
+        function resumeAutoRefresh() {
+            refreshPaused = false;
+            setupAutoRefresh();
         }
 
         function updateTrendTitle() {
@@ -731,12 +958,14 @@
         }
 
         function openDataManagementModal() {
+            pauseAutoRefresh();
             populatePodDropdown();
             document.getElementById('data-management-modal').classList.remove('hidden');
         }
 
         function closeDataManagementModal() {
             document.getElementById('data-management-modal').classList.add('hidden');
+            resumeAutoRefresh();
         }
 
         // Close modal when clicking outside
@@ -858,6 +1087,261 @@
                 alert('Flush failed: ' + error.message);
             }
         }
+
+        // Auto-Pruner Configuration Functions
+        async function loadPrunerConfig() {
+            try {
+                const response = await fetch('/api/prune/config');
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    console.error('Failed to load pruner config:', errorText);
+                    throw new Error('Failed to load configuration: ' + errorText);
+                }
+
+                const config = await response.json();
+
+                // Populate form fields
+                document.getElementById('pruner-enabled').checked = config.enabled;
+                document.getElementById('pruner-interval').value = config.interval_minutes;
+                document.getElementById('pruner-strategy').value = config.retention_strategy;
+                document.getElementById('pruner-keep-restart').value = config.keep_before_restart;
+                document.getElementById('pruner-prune-current').checked = config.prune_current_restart;
+                document.getElementById('pruner-min-dumps').value = config.min_dumps_per_pod;
+                document.getElementById('pruner-dry-run').checked = config.dry_run;
+
+                // Optional fields
+                document.getElementById('pruner-max-age').value = config.max_age_days || '';
+                document.getElementById('pruner-max-size').value = config.max_total_size_mb || '';
+                document.getElementById('pruner-max-deletes').value = config.max_deletes_per_run || '';
+                document.getElementById('pruner-namespace-filter').value = config.namespace_filter || '';
+                document.getElementById('pruner-pod-filter').value = config.pod_filter || '';
+
+                // Update status display
+                if (config.last_run_at) {
+                    const lastRun = new Date(config.last_run_at);
+                    document.getElementById('pruner-last-run').textContent = lastRun.toLocaleString();
+                    document.getElementById('pruner-last-deleted').textContent =
+                        `${config.last_deleted_count} dumps (${(config.last_deleted_bytes / 1024 / 1024).toFixed(1)} MB)`;
+
+                    if (config.last_error) {
+                        document.getElementById('pruner-last-error').textContent = config.last_error;
+                        document.getElementById('pruner-last-error').className = 'text-red-600';
+                    } else {
+                        document.getElementById('pruner-last-error').textContent = 'OK';
+                        document.getElementById('pruner-last-error').className = 'text-green-600';
+                    }
+                    document.getElementById('pruner-status').classList.remove('hidden');
+                }
+
+                // Show form, hide loading
+                document.getElementById('pruner-config-loading').classList.add('hidden');
+                document.getElementById('pruner-config-form').classList.remove('hidden');
+            } catch (error) {
+                console.error('Failed to load pruner config:', error);
+                // Hide loading spinner and show error
+                document.getElementById('pruner-config-loading').classList.add('hidden');
+                document.getElementById('pruner-config-form').innerHTML =
+                    '<div class="text-center py-8"><p class="text-red-600 font-medium">Failed to load configuration</p><p class="text-sm text-gray-600 mt-2">' +
+                    error.message + '</p><p class="text-xs text-gray-500 mt-2">Check server logs for details</p></div>';
+                document.getElementById('pruner-config-form').classList.remove('hidden');
+            }
+        }
+
+        async function savePrunerConfig() {
+            try {
+                const config = {
+                    enabled: document.getElementById('pruner-enabled').checked,
+                    interval_minutes: parseInt(document.getElementById('pruner-interval').value),
+                    retention_strategy: document.getElementById('pruner-strategy').value,
+                    keep_before_restart: parseInt(document.getElementById('pruner-keep-restart').value),
+                    prune_current_restart: document.getElementById('pruner-prune-current').checked,
+                    min_dumps_per_pod: parseInt(document.getElementById('pruner-min-dumps').value),
+                    dry_run: document.getElementById('pruner-dry-run').checked,
+                    namespace_filter: document.getElementById('pruner-namespace-filter').value,
+                    pod_filter: document.getElementById('pruner-pod-filter').value,
+                };
+
+                // Optional numeric fields
+                const maxAge = document.getElementById('pruner-max-age').value;
+                const maxSize = document.getElementById('pruner-max-size').value;
+                const maxDeletes = document.getElementById('pruner-max-deletes').value;
+
+                if (maxAge) config.max_age_days = parseInt(maxAge);
+                if (maxSize) config.max_total_size_mb = parseInt(maxSize);
+                if (maxDeletes) config.max_deletes_per_run = parseInt(maxDeletes);
+
+                const response = await fetch('/api/prune/config', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(config)
+                });
+
+                if (!response.ok) {
+                    const error = await response.text();
+                    throw new Error(error);
+                }
+
+                const result = await response.json();
+
+                // Close modal and reload page to show any changes
+                closeDataManagementModal();
+            } catch (error) {
+                console.error('Failed to save pruner config:', error);
+                alert('Failed to save configuration: ' + error.message);
+            }
+        }
+
+        async function testPrunerConfig() {
+            if (!confirm('This will run a dry-run prune to show what would be deleted. No files will actually be removed. Continue?')) {
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/prune/run?dry_run=true', {
+                    method: 'POST'
+                });
+
+                if (!response.ok) {
+                    const error = await response.text();
+                    throw new Error(error);
+                }
+
+                const result = await response.json();
+                alert(`Dry run completed:\n\nWould delete: ${result.deleted_dumps} dumps\nTotal size: ${(result.deleted_bytes / 1024 / 1024).toFixed(1)} MB\n\nNo files were actually deleted.`);
+            } catch (error) {
+                console.error('Failed to test pruner:', error);
+                alert('Test failed: ' + error.message);
+            }
+        }
+
+        // Event listeners for auto-pruner
+        document.getElementById('pruner-save-button').addEventListener('click', savePrunerConfig);
+        document.getElementById('pruner-test-button').addEventListener('click', testPrunerConfig);
+
+        // Nonexistent Pod Cleanup Configuration Functions
+        async function loadCleanupConfig() {
+            try {
+                const response = await fetch('/api/cleanup/config');
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    console.error('Failed to load cleanup config:', errorText);
+                    throw new Error('Failed to load configuration: ' + errorText);
+                }
+
+                const config = await response.json();
+
+                // Populate form fields
+                document.getElementById('cleanup-enabled').checked = config.enabled;
+                document.getElementById('cleanup-interval').value = config.interval_minutes;
+                document.getElementById('cleanup-dry-run').checked = config.dry_run;
+
+                // Optional fields
+                document.getElementById('cleanup-min-age').value = config.min_age_hours || '';
+                document.getElementById('cleanup-namespace-filter').value = config.namespace_filter || '';
+                document.getElementById('cleanup-pod-filter').value = config.pod_filter || '';
+
+                // Update status display
+                if (config.last_run_at) {
+                    const lastRun = new Date(config.last_run_at);
+                    document.getElementById('cleanup-last-run').textContent = lastRun.toLocaleString();
+                    document.getElementById('cleanup-last-deleted').textContent =
+                        `${config.last_deleted_count} dumps (${(config.last_deleted_bytes / 1024 / 1024).toFixed(1)} MB)`;
+
+                    if (config.last_error) {
+                        document.getElementById('cleanup-last-error').textContent = config.last_error;
+                        document.getElementById('cleanup-last-error').className = 'text-red-600';
+                    } else {
+                        document.getElementById('cleanup-last-error').textContent = 'OK';
+                        document.getElementById('cleanup-last-error').className = 'text-green-600';
+                    }
+                    document.getElementById('cleanup-status').classList.remove('hidden');
+                }
+
+                // Show form, hide loading
+                document.getElementById('cleanup-config-loading').classList.add('hidden');
+                document.getElementById('cleanup-config-form').classList.remove('hidden');
+            } catch (error) {
+                console.error('Failed to load cleanup config:', error);
+                // Hide loading spinner and show error
+                document.getElementById('cleanup-config-loading').classList.add('hidden');
+                document.getElementById('cleanup-config-form').innerHTML =
+                    '<div class="text-center py-8"><p class="text-red-600 font-medium">Failed to load configuration</p><p class="text-sm text-gray-600 mt-2">' +
+                    error.message + '</p><p class="text-xs text-gray-500 mt-2">Check server logs for details</p></div>';
+                document.getElementById('cleanup-config-form').classList.remove('hidden');
+            }
+        }
+
+        async function saveCleanupConfig() {
+            try {
+                const config = {
+                    enabled: document.getElementById('cleanup-enabled').checked,
+                    interval_minutes: parseInt(document.getElementById('cleanup-interval').value),
+                    dry_run: document.getElementById('cleanup-dry-run').checked,
+                    namespace_filter: document.getElementById('cleanup-namespace-filter').value,
+                    pod_filter: document.getElementById('cleanup-pod-filter').value,
+                };
+
+                // Add min_age_hours if provided
+                const minAge = document.getElementById('cleanup-min-age').value;
+                if (minAge) {
+                    config.min_age_hours = parseInt(minAge);
+                }
+
+                const response = await fetch('/api/cleanup/config', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(config)
+                });
+
+                if (!response.ok) {
+                    const error = await response.text();
+                    throw new Error(error);
+                }
+
+                const result = await response.json();
+
+                // Close modal
+                closeDataManagementModal();
+            } catch (error) {
+                console.error('Failed to save cleanup config:', error);
+                alert('Failed to save configuration: ' + error.message);
+            }
+        }
+
+        async function testCleanupConfig() {
+            if (!confirm('This will run a dry-run cleanup to show which pods no longer exist and what would be deleted. No files will actually be removed. Continue?')) {
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/cleanup/run?dry_run=true', {
+                    method: 'POST'
+                });
+
+                if (!response.ok) {
+                    const error = await response.text();
+                    throw new Error(error);
+                }
+
+                const result = await response.json();
+                alert(`Dry run completed:\n\nWould delete: ${result.deleted_dumps} dumps\nTotal size: ${(result.deleted_bytes / 1024 / 1024).toFixed(1)} MB\n\nNo files were actually deleted.`);
+            } catch (error) {
+                console.error('Failed to test cleanup:', error);
+                alert('Test failed: ' + error.message);
+            }
+        }
+
+        // Event listeners for cleanup
+        document.getElementById('cleanup-save-button').addEventListener('click', saveCleanupConfig);
+        document.getElementById('cleanup-test-button').addEventListener('click', testCleanupConfig);
+
+        // Override openDataManagementModal to load configurations
+        const originalOpenModal = openDataManagementModal;
+        openDataManagementModal = function() {
+            originalOpenModal();
+            loadPrunerConfig();
+            loadCleanupConfig();
+        };
     </script>
 </body>
 </html>

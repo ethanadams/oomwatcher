@@ -33,9 +33,12 @@ A Kubernetes sidecar that monitors memory usage and captures Go heap dumps befor
 - **Centralized Storage**: All dumps stored in one place with SQLite metadata and PVC storage
 - **Web UI**: Browse, filter, search, and group dumps by namespace, deployment, or pod
 - **Interactive pprof**: View dumps directly in browser with flamegraphs and call graphs
-- **Data Management**: Prune old dumps before restarts or flush all data via UI or API
+- **Auto-Pruner**: Configurable background pruning with retention policies (count/age/size/hybrid strategies)
+- **Cleanup Automation**: Automatic removal of dumps for deleted pods
+- **Data Management**: Manual prune, auto-pruner config, cleanup config, and flush via Web UI or API
 - **Sortable Columns**: Click any column header to sort dumps by time, memory, pod, etc.
-- **Visual Restart Boundaries**: Red dividers clearly mark when pods restart in the UI
+- **Visual Restart Boundaries**: Clear dividers mark pod restarts in grouped view
+- **Auto-Refresh**: Configurable page refresh (30s, 1m, 2m, 5m) with pause during configuration
 - **Cgroup v1/v2 Support**: Works with both cgroup versions
 - **Low Overhead**: Minimal resource usage (32Mi memory, 10m CPU)
 
@@ -174,16 +177,29 @@ Supports both cgroup v1 and v2. The sidecar mounts the host's cgroup filesystem 
 |--------|------|-------------|
 | GET | `/` | Web UI |
 | GET | `/health` | Health check |
+| **Dumps** | | |
 | GET | `/api/files` | List dumps (JSON) |
-| POST | `/api/upload?filename=<name>` | Upload dump |
-| POST/DELETE | `/api/prune?confirm=true&keep=N&pod_name=X&prune_current=true` | Prune old dumps before restarts |
+| POST | `/api/upload` | Upload dump (multipart form with metadata) |
+| GET | `/api/stats?hours=N` | Get statistics and memory timeline |
+| GET | `/files/<id>` | Download dump by ID |
+| GET | `/pprof/<id>/` | Interactive pprof web UI |
+| **Manual Operations** | | |
+| POST/DELETE | `/api/prune?confirm=true&keep=N&pod_name=X&prune_current=true` | Manual prune (retention-based) |
 | POST/DELETE | `/api/flush?confirm=true` | Delete all dumps and clear database |
-| GET | `/files/<filename>` | Download dump |
-| GET | `/pprof/<filename>/` | Interactive pprof web UI |
+| **Auto-Pruner Configuration** | | |
+| GET | `/api/prune/config` | Get auto-pruner configuration |
+| PUT | `/api/prune/config` | Update auto-pruner configuration |
+| POST | `/api/prune/run?dry_run=true` | Trigger manual prune run |
+| **Cleanup Configuration** | | |
+| GET | `/api/cleanup/config` | Get nonexistent pod cleanup configuration |
+| PUT | `/api/cleanup/config` | Update cleanup configuration |
+| POST | `/api/cleanup/run?dry_run=true` | Trigger manual cleanup run |
 
-### Prune Old Dumps
+### Prune Old Dumps (Manual)
 
 Remove dumps captured before pod restarts, keeping only the most recent N dumps before each restart boundary.
+
+**Note:** For automatic background pruning, see [Auto-Pruner Configuration](#auto-pruner-configuration) below.
 
 ```bash
 # Prune all pods, keeping only 3 dumps before each restart
@@ -194,6 +210,9 @@ curl -X POST "http://dumpserver:8080/api/prune?confirm=true&keep=3&prune_current
 
 # Prune a specific pod
 curl -X POST "http://dumpserver:8080/api/prune?confirm=true&keep=5&pod_name=my-app-abc123"
+
+# Also prune dumps for pods that no longer exist
+curl -X POST "http://dumpserver:8080/api/prune?confirm=true&keep=3&prune_nonexistent=true"
 
 # Response
 {
@@ -223,6 +242,67 @@ curl -X POST "http://dumpserver:8080/api/flush?confirm=true"
   "status": "success"
 }
 ```
+
+### Auto-Pruner Configuration
+
+Configure automatic background pruning with retention policies. Can be managed through the **Web UI** (Data Management modal) or via API.
+
+```bash
+# Get current auto-pruner configuration
+curl http://dumpserver:8080/api/prune/config
+
+# Update configuration
+curl -X PUT http://dumpserver:8080/api/prune/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "enabled": true,
+    "interval_minutes": 60,
+    "retention_strategy": "hybrid",
+    "keep_before_restart": 3,
+    "prune_current_restart": true,
+    "min_dumps_per_pod": 1,
+    "max_age_days": 30,
+    "max_total_size_mb": 10240,
+    "dry_run": false
+  }'
+
+# Trigger manual run (dry run to preview)
+curl -X POST http://dumpserver:8080/api/prune/run?dry_run=true
+```
+
+**Retention Strategies:**
+- `hybrid`: Combines count, age, and size strategies (recommended)
+- `count`: Keep N dumps before each restart boundary
+- `age`: Delete dumps older than max_age_days
+- `size`: Keep total storage under max_total_size_mb
+
+### Nonexistent Pod Cleanup
+
+Configure automatic cleanup of dumps for deleted pods. Can be managed through the **Web UI** (Data Management modal) or via API.
+
+```bash
+# Get current cleanup configuration
+curl http://dumpserver:8080/api/cleanup/config
+
+# Update configuration
+curl -X PUT http://dumpserver:8080/api/cleanup/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "enabled": true,
+    "interval_minutes": 1440,
+    "min_age_hours": 24,
+    "namespace_filter": "default,production",
+    "dry_run": false
+  }'
+
+# Trigger manual cleanup (dry run to preview)
+curl -X POST http://dumpserver:8080/api/cleanup/run?dry_run=true
+```
+
+**Configuration Options:**
+- `min_age_hours` (optional): Only delete dumps for nonexistent pods if the most recent dump is older than this many hours. This prevents accidentally removing dumps immediately after a pod is deleted when you might still need them for debugging.
+
+**Note:** This cleanup runs independently from the auto-pruner and specifically targets dumps for pods that no longer exist in Kubernetes. Useful for cleaning up after deployments are deleted.
 
 ## Storage Management
 

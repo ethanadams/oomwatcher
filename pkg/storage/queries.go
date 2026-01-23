@@ -393,3 +393,252 @@ func isAlphaNumeric(s string) bool {
 	}
 	return true
 }
+
+// GetPruneConfig retrieves the prune configuration
+func (db *DB) GetPruneConfig() (*PruneConfig, error) {
+	query := `
+		SELECT id, enabled, interval_minutes, keep_before_restart, prune_current_restart,
+		       prune_nonexistent_pods, max_age_days, max_total_size_mb, namespace_filter,
+		       pod_filter, min_dumps_per_pod, dry_run, last_run_at, last_deleted_count,
+		       last_deleted_bytes, last_error, retention_strategy, max_deletes_per_run,
+		       created_at, updated_at
+		FROM prune_config
+		WHERE id = 1
+	`
+
+	var config PruneConfig
+	var maxAgeDays, maxTotalSizeMB, maxDeletesPerRun sql.NullInt64
+	var namespaceFilter, podFilter, lastError sql.NullString
+	var lastRunAt sql.NullTime
+
+	err := db.conn.QueryRow(query).Scan(
+		&config.ID, &config.Enabled, &config.IntervalMinutes, &config.KeepBeforeRestart,
+		&config.PruneCurrentRestart, &config.PruneNonexistentPods, &maxAgeDays,
+		&maxTotalSizeMB, &namespaceFilter, &podFilter,
+		&config.MinDumpsPerPod, &config.DryRun, &lastRunAt, &config.LastDeletedCount,
+		&config.LastDeletedBytes, &lastError, &config.RetentionStrategy,
+		&maxDeletesPerRun, &config.CreatedAt, &config.UpdatedAt,
+	)
+
+	if err == sql.ErrNoRows {
+		// Return default config if none exists
+		return &PruneConfig{
+			ID:                   1,
+			Enabled:              false,
+			IntervalMinutes:      60,
+			KeepBeforeRestart:    3,
+			PruneCurrentRestart:  true,
+			PruneNonexistentPods: false,
+			MinDumpsPerPod:       1,
+			DryRun:               false,
+			RetentionStrategy:    "hybrid",
+			LastDeletedCount:     0,
+			LastDeletedBytes:     0,
+			CreatedAt:            time.Now(),
+			UpdatedAt:            time.Now(),
+		}, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("querying prune config: %w", err)
+	}
+
+	// Handle nullable fields
+	if maxAgeDays.Valid {
+		val := int(maxAgeDays.Int64)
+		config.MaxAgeDays = &val
+	}
+	if maxTotalSizeMB.Valid {
+		val := int(maxTotalSizeMB.Int64)
+		config.MaxTotalSizeMB = &val
+	}
+	if maxDeletesPerRun.Valid {
+		val := int(maxDeletesPerRun.Int64)
+		config.MaxDeletesPerRun = &val
+	}
+	if namespaceFilter.Valid {
+		config.NamespaceFilter = namespaceFilter.String
+	}
+	if podFilter.Valid {
+		config.PodFilter = podFilter.String
+	}
+	if lastError.Valid {
+		config.LastError = lastError.String
+	}
+	if lastRunAt.Valid {
+		config.LastRunAt = &lastRunAt.Time
+	}
+
+	return &config, nil
+}
+
+// UpdatePruneConfig updates the prune configuration
+func (db *DB) UpdatePruneConfig(config *PruneConfig) error {
+	query := `
+		UPDATE prune_config
+		SET enabled = ?, interval_minutes = ?, keep_before_restart = ?,
+		    prune_current_restart = ?, prune_nonexistent_pods = ?, max_age_days = ?,
+		    max_total_size_mb = ?, namespace_filter = ?, pod_filter = ?,
+		    min_dumps_per_pod = ?, dry_run = ?, retention_strategy = ?,
+		    max_deletes_per_run = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = 1
+	`
+
+	// Convert Go nil pointers to SQL NULL
+	var maxAgeDays, maxTotalSizeMB, maxDeletesPerRun interface{}
+	if config.MaxAgeDays != nil {
+		maxAgeDays = *config.MaxAgeDays
+	}
+	if config.MaxTotalSizeMB != nil {
+		maxTotalSizeMB = *config.MaxTotalSizeMB
+	}
+	if config.MaxDeletesPerRun != nil {
+		maxDeletesPerRun = *config.MaxDeletesPerRun
+	}
+
+	_, err := db.conn.Exec(query,
+		config.Enabled, config.IntervalMinutes, config.KeepBeforeRestart,
+		config.PruneCurrentRestart, config.PruneNonexistentPods, maxAgeDays,
+		maxTotalSizeMB, config.NamespaceFilter, config.PodFilter,
+		config.MinDumpsPerPod, config.DryRun, config.RetentionStrategy,
+		maxDeletesPerRun,
+	)
+
+	if err != nil {
+		return fmt.Errorf("updating prune config: %w", err)
+	}
+
+	return nil
+}
+
+// UpdatePruneStatus updates the last run status of the pruner
+func (db *DB) UpdatePruneStatus(deletedCount int, deletedBytes int64, lastError string) error {
+	query := `
+		UPDATE prune_config
+		SET last_run_at = CURRENT_TIMESTAMP,
+		    last_deleted_count = ?,
+		    last_deleted_bytes = ?,
+		    last_error = ?,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = 1
+	`
+
+	_, err := db.conn.Exec(query, deletedCount, deletedBytes, lastError)
+	if err != nil {
+		return fmt.Errorf("updating prune status: %w", err)
+	}
+
+	return nil
+}
+
+// GetCleanupConfig retrieves the nonexistent pod cleanup configuration
+func (db *DB) GetCleanupConfig() (*CleanupConfig, error) {
+	query := `
+		SELECT id, enabled, interval_minutes, min_age_hours, namespace_filter, pod_filter, dry_run,
+		       last_run_at, last_deleted_count, last_deleted_bytes, last_error,
+		       created_at, updated_at
+		FROM cleanup_config
+		WHERE id = 1
+	`
+
+	var config CleanupConfig
+	var minAgeHours sql.NullInt64
+	var namespaceFilter, podFilter, lastError sql.NullString
+	var lastRunAt sql.NullTime
+
+	err := db.conn.QueryRow(query).Scan(
+		&config.ID,
+		&config.Enabled,
+		&config.IntervalMinutes,
+		&minAgeHours,
+		&namespaceFilter,
+		&podFilter,
+		&config.DryRun,
+		&lastRunAt,
+		&config.LastDeletedCount,
+		&config.LastDeletedBytes,
+		&lastError,
+		&config.CreatedAt,
+		&config.UpdatedAt,
+	)
+
+	if err != nil {
+		return nil, fmt.Errorf("getting cleanup config: %w", err)
+	}
+
+	// Handle nullable fields
+	if minAgeHours.Valid {
+		val := int(minAgeHours.Int64)
+		config.MinAgeHours = &val
+	}
+	if namespaceFilter.Valid {
+		config.NamespaceFilter = namespaceFilter.String
+	}
+	if podFilter.Valid {
+		config.PodFilter = podFilter.String
+	}
+	if lastError.Valid {
+		config.LastError = lastError.String
+	}
+	if lastRunAt.Valid {
+		config.LastRunAt = &lastRunAt.Time
+	}
+
+	return &config, nil
+}
+
+// UpdateCleanupConfig updates the nonexistent pod cleanup configuration
+func (db *DB) UpdateCleanupConfig(config *CleanupConfig) error {
+	query := `
+		UPDATE cleanup_config
+		SET enabled = ?,
+		    interval_minutes = ?,
+		    min_age_hours = ?,
+		    namespace_filter = ?,
+		    pod_filter = ?,
+		    dry_run = ?,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = 1
+	`
+
+	// Convert Go nil pointer to SQL NULL
+	var minAgeHours interface{}
+	if config.MinAgeHours != nil {
+		minAgeHours = *config.MinAgeHours
+	}
+
+	_, err := db.conn.Exec(query,
+		config.Enabled,
+		config.IntervalMinutes,
+		minAgeHours,
+		config.NamespaceFilter,
+		config.PodFilter,
+		config.DryRun,
+	)
+
+	if err != nil {
+		return fmt.Errorf("updating cleanup config: %w", err)
+	}
+
+	return nil
+}
+
+// UpdateCleanupStatus updates the last run status of the cleanup job
+func (db *DB) UpdateCleanupStatus(deletedCount int, deletedBytes int64, lastError string) error {
+	query := `
+		UPDATE cleanup_config
+		SET last_run_at = CURRENT_TIMESTAMP,
+		    last_deleted_count = ?,
+		    last_deleted_bytes = ?,
+		    last_error = ?,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = 1
+	`
+
+	_, err := db.conn.Exec(query, deletedCount, deletedBytes, lastError)
+	if err != nil {
+		return fmt.Errorf("updating cleanup status: %w", err)
+	}
+
+	return nil
+}

@@ -82,3 +82,44 @@ type TimelinePoint struct {
 	MaxMemory  float64 `json:"max_memory"`
 	DumpCount  int     `json:"dump_count"`
 }
+
+// PruneConfig holds the configuration for the automatic pruner
+type PruneConfig struct {
+	ID                    int        `json:"id"`
+	Enabled               bool       `json:"enabled"`
+	IntervalMinutes       int        `json:"interval_minutes"`
+	KeepBeforeRestart     int        `json:"keep_before_restart"`
+	PruneCurrentRestart   bool       `json:"prune_current_restart"`
+	PruneNonexistentPods  bool       `json:"prune_nonexistent_pods"`
+	MaxAgeDays            *int       `json:"max_age_days,omitempty"`
+	MaxTotalSizeMB        *int       `json:"max_total_size_mb,omitempty"`
+	NamespaceFilter       string     `json:"namespace_filter,omitempty"`
+	PodFilter             string     `json:"pod_filter,omitempty"`
+	MinDumpsPerPod        int        `json:"min_dumps_per_pod"`
+	DryRun                bool       `json:"dry_run"`
+	LastRunAt             *time.Time `json:"last_run_at,omitempty"`
+	LastDeletedCount      int        `json:"last_deleted_count"`
+	LastDeletedBytes      int64      `json:"last_deleted_bytes"`
+	LastError             string     `json:"last_error,omitempty"`
+	RetentionStrategy     string     `json:"retention_strategy"`
+	MaxDeletesPerRun      *int       `json:"max_deletes_per_run,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
+}
+
+// CleanupConfig holds the configuration for nonexistent pod cleanup
+type CleanupConfig struct {
+	ID                int        `json:"id"`
+	Enabled           bool       `json:"enabled"`
+	IntervalMinutes   int        `json:"interval_minutes"`
+	MinAgeHours       *int       `json:"min_age_hours,omitempty"`
+	NamespaceFilter   string     `json:"namespace_filter,omitempty"`
+	PodFilter         string     `json:"pod_filter,omitempty"`
+	DryRun            bool       `json:"dry_run"`
+	LastRunAt         *time.Time `json:"last_run_at,omitempty"`
+	LastDeletedCount  int        `json:"last_deleted_count"`
+	LastDeletedBytes  int64      `json:"last_deleted_bytes"`
+	LastError         string     `json:"last_error,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}

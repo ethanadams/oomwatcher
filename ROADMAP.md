@@ -10,6 +10,8 @@ OOM Watcher already has a solid foundation with unique value propositions:
 - 🔥 **Interactive pprof** - One-click flamegraphs and call graphs in the browser
 - 📦 **SQLite-backed Metadata** - Rich metadata storage with zero ops overhead
 - ✂️ **Smart Pruning** - Keeps N dumps before each restart boundary
+- ⚙️ **Automatic Retention Policies** - Background pruning with multiple strategies (count/age/size/hybrid)
+- 🧹 **Nonexistent Pod Cleanup** - Automatic removal of dumps for deleted pods with age safety checks
 - 🚀 **Low Overhead** - 32Mi memory, 10m CPU is negligible
 - 🐳 **Kubernetes-native** - Works seamlessly with cgroup v1/v2
 
@@ -95,32 +97,47 @@ WEBHOOK_RETRY_ATTEMPTS: 3
 
 ---
 
-#### 3. Automatic Retention Policies
+#### 3. Automatic Retention Policies ✅ **COMPLETED**
 
 **Problem**: No automatic cleanup - users must manually prune or risk runaway storage
 
 **Why Awesome**: Set-and-forget storage management for production deployments
 
-**Implementation**:
-```yaml
-# Environment variables
-RETENTION_DAYS: 30
-MAX_DUMPS_PER_POD: 50
-AUTO_PRUNE_ENABLED: true
-PRUNE_SCHEDULE: "0 2 * * *"  # cron syntax
-PRUNE_KEEP_BEFORE_RESTART: 3
-PRUNE_CURRENT_RESTART: true
-STORAGE_QUOTA_GB: 100
+**✅ IMPLEMENTED** (January 2026) - **Exceeded original scope!**
+
+**What We Built**:
+- ✅ **Database-backed configuration** (not just env vars - fully configurable via API/UI)
+- ✅ **Web UI for management** - Full configuration panel in Data Management modal
+- ✅ **Multiple retention strategies**: `count`, `age`, `size`, `hybrid`
+- ✅ **Count-based retention** - `KeepBeforeRestart` + `MinDumpsPerPod` safety floor
+- ✅ **Time-based retention** - `MaxAgeDays` configuration
+- ✅ **Storage quota enforcement** - `MaxTotalSizeMB` with oldest-first deletion
+- ✅ **Scheduled automatic pruning** - Configurable interval (minutes)
+- ✅ **Prune current restart** - Optional with safety checks
+- ✅ **Prune nonexistent pods** - Automatic cleanup of dumps for deleted pods
+- ✅ **Separate cleanup service** - Independent nonexistent pod cleanup with `min_age_hours`
+- ✅ **Dry run mode** - Test retention policies without deleting
+- ✅ **Manual trigger** - On-demand prune runs via API
+- ✅ **Status tracking** - `last_run_at`, `last_deleted_count`, `last_deleted_bytes`, errors
+- ✅ **Max deletes per run** - Rate limiting to prevent runaway deletions
+- ✅ **Restart boundary awareness** - Intelligently keeps N dumps before each restart
+- ✅ **Filters** - Namespace and pod filters for targeted retention
+
+**API Endpoints**:
+```bash
+GET  /api/prune/config        # Get configuration
+PUT  /api/prune/config        # Update configuration
+POST /api/prune/run           # Manual trigger
+GET  /api/cleanup/config      # Nonexistent pod cleanup config
+PUT  /api/cleanup/config      # Update cleanup config
+POST /api/cleanup/run         # Manual cleanup trigger
 ```
 
-**Features**:
-- Time-based retention (delete dumps older than N days)
-- Count-based retention (max N dumps per pod)
-- Scheduled automatic pruning
-- Storage quota enforcement
-- Metrics for retention policy violations
+**Still TODO**:
+- ❌ Prometheus metrics for retention policy violations
+- ❌ Cron-style scheduling (currently interval-based only)
 
-**Effort**: 4-6 hours
+**Effort**: ~2 weeks actual (original estimate: 4-6 hours)
 **Impact**: HIGH - Essential for production reliability
 
 ---
@@ -575,10 +592,12 @@ type CostReport struct {
 **Goal**: Make OOM Watcher production-grade for enterprise adoption
 
 1. **Prometheus metrics** (4 hours) ← START HERE
-2. **Retention policies** (4-6 hours)
+2. ~~**Retention policies** (4-6 hours)~~ ✅ **COMPLETED**
 3. **Webhook alerting** (2-3 days)
 
 **Outcome**: Integrates with existing observability stack, proactive alerting, automated storage management
+
+**Progress**: 1 of 3 complete (Retention policies implemented with multiple strategies, Web UI, and API)
 
 ---
 
@@ -668,10 +687,10 @@ After implementing Phases 1-3, OOM Watcher will be:
 
 If you want maximum impact with minimal effort:
 
-**Weekend Project** (8-10 hours):
+**Weekend Project** (6-8 hours):
 1. Prometheus metrics (4 hours)
-2. Retention policies (4 hours)
-3. Basic webhook alerts (2 hours)
+2. ~~Retention policies (4 hours)~~ ✅ Done!
+3. Basic webhook alerts (2-4 hours)
 
 **One Week Sprint**:
 - All of Phase 1 (Metrics + Retention + Full Webhooks)

@@ -184,6 +184,127 @@ func (db *DB) runMigrations() error {
 				return nil
 			},
 		},
+		{
+			version: "002_add_prune_config",
+			up: func(tx *sql.Tx) error {
+				// Check if table already exists
+				var count int
+				err := tx.QueryRow(`
+					SELECT COUNT(*)
+					FROM sqlite_master
+					WHERE type='table' AND name='prune_config'
+				`).Scan(&count)
+				if err != nil {
+					return err
+				}
+
+				if count > 0 {
+					return nil // Table already exists
+				}
+
+				// Create prune_config table
+				_, err = tx.Exec(`
+					CREATE TABLE prune_config (
+						id INTEGER PRIMARY KEY CHECK (id = 1),
+						enabled BOOLEAN NOT NULL DEFAULT 0,
+						interval_minutes INTEGER NOT NULL DEFAULT 60,
+						keep_before_restart INTEGER NOT NULL DEFAULT 3,
+						prune_current_restart BOOLEAN NOT NULL DEFAULT 1,
+						prune_nonexistent_pods BOOLEAN NOT NULL DEFAULT 0,
+						max_age_days INTEGER,
+						max_total_size_mb INTEGER,
+						namespace_filter TEXT,
+						pod_filter TEXT,
+						min_dumps_per_pod INTEGER NOT NULL DEFAULT 1,
+						dry_run BOOLEAN NOT NULL DEFAULT 0,
+						last_run_at TIMESTAMP,
+						last_deleted_count INTEGER NOT NULL DEFAULT 0,
+						last_deleted_bytes INTEGER NOT NULL DEFAULT 0,
+						last_error TEXT,
+						retention_strategy TEXT NOT NULL DEFAULT 'hybrid',
+						max_deletes_per_run INTEGER,
+						created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+						updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+					)
+				`)
+				if err != nil {
+					return err
+				}
+
+				// Insert default configuration
+				_, err = tx.Exec(`
+					INSERT INTO prune_config (id) VALUES (1)
+				`)
+				return err
+			},
+		},
+		{
+			version: "003_add_cleanup_config",
+			up: func(tx *sql.Tx) error {
+				// Check if table already exists
+				var count int
+				err := tx.QueryRow(`
+					SELECT COUNT(*)
+					FROM sqlite_master
+					WHERE type='table' AND name='cleanup_config'
+				`).Scan(&count)
+				if err != nil {
+					return err
+				}
+
+				if count > 0 {
+					return nil // Table already exists
+				}
+
+				// Create cleanup_config table for nonexistent pod cleanup
+				_, err = tx.Exec(`
+					CREATE TABLE cleanup_config (
+						id INTEGER PRIMARY KEY CHECK (id = 1),
+						enabled BOOLEAN NOT NULL DEFAULT 0,
+						interval_minutes INTEGER NOT NULL DEFAULT 1440,
+						namespace_filter TEXT,
+						pod_filter TEXT,
+						dry_run BOOLEAN NOT NULL DEFAULT 0,
+						last_run_at TIMESTAMP,
+						last_deleted_count INTEGER NOT NULL DEFAULT 0,
+						last_deleted_bytes INTEGER NOT NULL DEFAULT 0,
+						last_error TEXT,
+						created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+						updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+					)
+				`)
+				if err != nil {
+					return err
+				}
+
+				// Insert default configuration
+				_, err = tx.Exec(`
+					INSERT INTO cleanup_config (id) VALUES (1)
+				`)
+				return err
+			},
+		},
+		{
+			version: "004_add_cleanup_min_age",
+			up: func(tx *sql.Tx) error {
+				// Check if column already exists
+				var count int
+				err := tx.QueryRow(`
+					SELECT COUNT(*)
+					FROM pragma_table_info('cleanup_config')
+					WHERE name='min_age_hours'
+				`).Scan(&count)
+				if err != nil {
+					return err
+				}
+
+				if count == 0 {
+					_, err := tx.Exec(`ALTER TABLE cleanup_config ADD COLUMN min_age_hours INTEGER`)
+					return err
+				}
+				return nil
+			},
+		},
 	}
 
 	for _, m := range migrations {

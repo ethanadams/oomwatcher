@@ -8,7 +8,7 @@ fullnameOverride: ""
 oomwatcher:
   image:
     repository: ghcr.io/ethanadams/oomwatcher
-    tag: v1.0.0
+    tag: latest
     pullPolicy: IfNotPresent
 
   # -- Memory threshold percentage to trigger heap dump
@@ -38,7 +38,7 @@ dumpserver:
 
   image:
     repository: ghcr.io/ethanadams/dumpserver
-    tag: v1.0.0
+    tag: latest
     pullPolicy: IfNotPresent
 
   replicaCount: 1

@@ -510,6 +510,449 @@ The flush endpoint performs complete data deletion:
 - Returns count of deleted files
 - Partial success support
 
+## Auto-Pruner Implementation
+
+**Implementation:** `pkg/pruner/pruner.go`, `cmd/dumpserver/main.go`
+
+The auto-pruner runs in the background at configured intervals to automatically clean up old dumps based on configurable retention policies.
+
+## Nonexistent Pod Cleanup Implementation
+
+**Implementation:** `pkg/pruner/cleanup.go`, `cmd/dumpserver/main.go`
+
+The nonexistent pod cleaner runs as a separate background process to automatically remove dumps for pods that have been deleted from Kubernetes. This is independent from the retention-based auto-pruner and has its own configuration and schedule.
+
+### Architecture
+
+```
+Startup → Initialize AutoPruner → Start background goroutine
+                                   ↓
+                            ┌──────────────┐
+                            │   Ticker     │
+                            └──────┬───────┘
+                                   │
+                            Every N minutes
+                                   │
+                                   ↓
+                         Execute configured strategy
+                                   │
+                      ┌────────────┴────────────┐
+                      │                         │
+                  Count-based              Age-based
+                  (per restart)         (max age days)
+                      │                         │
+                      └────────────┬────────────┘
+                                   │
+                              Size-based
+                           (max total MB)
+                                   │
+                                   ↓
+                          Update prune_config
+                         (last_run, deleted count)
+```
+
+### Configuration
+
+The auto-pruner is configured via the `prune_config` table (single row, id=1):
+
+```sql
+CREATE TABLE prune_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled BOOLEAN NOT NULL DEFAULT 0,
+    interval_minutes INTEGER NOT NULL DEFAULT 60,
+    keep_before_restart INTEGER NOT NULL DEFAULT 3,
+    prune_current_restart BOOLEAN NOT NULL DEFAULT 1,
+    prune_nonexistent_pods BOOLEAN NOT NULL DEFAULT 0,
+    max_age_days INTEGER,
+    max_total_size_mb INTEGER,
+    namespace_filter TEXT,
+    pod_filter TEXT,
+    min_dumps_per_pod INTEGER NOT NULL DEFAULT 1,
+    dry_run BOOLEAN NOT NULL DEFAULT 0,
+    last_run_at TIMESTAMP,
+    last_deleted_count INTEGER NOT NULL DEFAULT 0,
+    last_deleted_bytes INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    retention_strategy TEXT NOT NULL DEFAULT 'hybrid',
+    max_deletes_per_run INTEGER,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### Retention Strategies
+
+**Hybrid (default):** Applies all enabled strategies in sequence
+- Count-based pruning (keep N before each restart)
+- Age-based pruning (delete older than N days)
+- Size-based pruning (keep total under N MB)
+- Nonexistent pod pruning (if enabled)
+
+**Count-based:** Keep only N dumps before each restart boundary
+- Same algorithm as manual prune endpoint
+- Respects `keep_before_restart` setting
+- Optionally prunes current restart with `prune_current_restart`
+
+**Age-based:** Delete dumps older than `max_age_days`
+- Simple time-based cleanup
+- Ignores restart boundaries
+- Respects `min_dumps_per_pod` safety limit
+
+**Size-based:** Delete oldest dumps until total size is under `max_total_size_mb`
+- Sorts all dumps by `captured_at` ASC
+- Deletes oldest first until under limit
+- Respects `min_dumps_per_pod` safety limit
+
+### API Endpoints
+
+**GET /api/prune/config** - Retrieve current configuration
+```bash
+curl http://dumpserver:8080/api/prune/config
+```
+
+Response:
+```json
+{
+  "id": 1,
+  "enabled": true,
+  "interval_minutes": 60,
+  "keep_before_restart": 3,
+  "prune_current_restart": true,
+  "prune_nonexistent_pods": false,
+  "max_age_days": 30,
+  "max_total_size_mb": 10240,
+  "min_dumps_per_pod": 1,
+  "dry_run": false,
+  "retention_strategy": "hybrid",
+  "last_run_at": "2026-01-23T15:00:00Z",
+  "last_deleted_count": 42,
+  "last_deleted_bytes": 1048576,
+  "last_error": null
+}
+```
+
+**PUT /api/prune/config** - Update configuration and restart auto-pruner
+```bash
+curl -X PUT http://dumpserver:8080/api/prune/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "enabled": true,
+    "interval_minutes": 120,
+    "retention_strategy": "hybrid",
+    "keep_before_restart": 5,
+    "max_age_days": 30
+  }'
+```
+
+**POST /api/prune/run** - Trigger immediate prune run
+```bash
+# Dry run (shows what would be deleted)
+curl -X POST http://dumpserver:8080/api/prune/run?dry_run=true
+
+# Actual run
+curl -X POST http://dumpserver:8080/api/prune/run
+```
+
+Response:
+```json
+{
+  "status": "success",
+  "deleted_dumps": 15,
+  "deleted_bytes": 524288,
+  "dry_run": true,
+  "message": "Dry run completed - no files were actually deleted"
+}
+```
+
+### Lifecycle Management
+
+**Startup:**
+```go
+autoPruner = pruner.New(db, k8sClient, dumpsDir)
+if err := autoPruner.Start(); err != nil {
+    // Log error but continue
+}
+```
+
+**Configuration update:**
+- Calls `autoPruner.Restart()` automatically
+- Stops current goroutine
+- Reloads config from database
+- Starts new goroutine with new interval
+
+**Shutdown:**
+- Handled by graceful shutdown signal (SIGTERM, SIGINT)
+- Stops ticker and cancels context
+- Waits for current run to complete (if any)
+- Closes stopCh channel
+
+### Safety Mechanisms
+
+**Dry run mode:**
+- Set `dry_run: true` to log actions without deleting
+- Useful for testing configuration
+- Updates `last_run_at` but not deletion counts
+
+**Min dumps per pod:**
+- Never delete if pod would have fewer than `min_dumps_per_pod`
+- Prevents accidentally deleting all dumps
+- Default: 1 (always keep at least one)
+
+**Max deletes per run:**
+- Optional limit on deletions per execution
+- Prevents runaway deletion
+- Useful with aggressive size/age policies
+
+**Filters:**
+- `namespace_filter`: Comma-separated list (e.g., "default,production")
+- `pod_filter`: Comma-separated patterns (e.g., "myapp-*,worker-*")
+- Only prunes dumps matching filters
+- Empty = all namespaces/pods
+
+**Error handling:**
+- Continues on per-dump failures (partial success)
+- Records `last_error` in database
+- Logs detailed errors for debugging
+- Does not stop auto-pruner on errors
+
+### UI Integration
+
+**Location:** Data Management modal → Auto-Pruner Configuration section
+
+**Features:**
+- Enable/disable toggle
+- Interval slider (1-10080 minutes)
+- Strategy dropdown (hybrid, count, age, size)
+- All configuration fields with validation
+- Status display (last run, deleted count, errors)
+- Test button (dry run)
+- Save button (updates config and restarts pruner)
+
+**Workflow:**
+1. User opens Data Management modal
+2. JavaScript calls `GET /api/prune/config`
+3. Form populated with current settings
+4. User modifies settings
+5. Click "Test Configuration" for dry run
+6. Click "Save Configuration" to apply
+7. Server restarts auto-pruner with new settings
+8. Status updates on next run
+
+### Logging
+
+All auto-pruner operations are logged to stdout:
+
+```
+Auto-pruner initialized
+Starting auto-pruner (interval: 60 minutes)
+Auto-prune: Starting (strategy=hybrid, dry_run=false)
+Auto-prune: Completed in 1.2s (deleted 15 dumps, 0.5 MB)
+Manual prune triggered (dry_run=true)
+Manual prune: DRY RUN completed in 0.8s (would delete 20 dumps, 1.2 MB)
+Auto-pruner stopped
+```
+
+### Best Practices
+
+**Development/Testing:**
+- Use `dry_run: true` initially
+- Set short interval (5 minutes) for testing
+- Monitor logs for unexpected deletions
+- Use `max_deletes_per_run` as safety limit
+
+**Production:**
+- Start with conservative settings (keep_before_restart: 5-10)
+- Enable `prune_current_restart` after verification
+- Set `max_age_days` based on debugging needs (30-90 days)
+- Use `max_total_size_mb` to prevent disk filling
+- Enable `prune_nonexistent_pods` for automatic cleanup
+
+**Hybrid strategy recommended:**
+- Combines benefits of all strategies
+- Count-based keeps pre-restart context
+- Age-based prevents indefinite accumulation
+- Size-based prevents disk exhaustion
+
+### Nonexistent Pod Cleanup
+
+**Why separate from auto-pruner?**
+
+Nonexistent pod cleanup has fundamentally different concerns than retention-based pruning:
+
+- **Different scheduling needs**: You might check for deleted pods once per day, but prune by restart count every hour
+- **Different purpose**: Garbage collection vs. storage management
+- **Independent operation**: Can enable one without the other
+- **Simpler configuration**: Only needs enable/disable, interval, and filters
+
+**Architecture:**
+
+```
+Startup → Initialize NonexistentPodCleaner → Start background goroutine
+                                              ↓
+                                        ┌──────────────┐
+                                        │   Ticker     │
+                                        └──────┬───────┘
+                                               │
+                                        Every N minutes
+                                               │
+                                               ↓
+                                    Query K8s for existing pods
+                                               │
+                                    ┌──────────┴──────────┐
+                                    │                     │
+                             Compare with dumps      Find orphans
+                                    │                     │
+                                    └──────────┬──────────┘
+                                               │
+                                        Delete orphaned dumps
+                                               │
+                                               ↓
+                                    Update cleanup_config
+                                  (last_run, deleted count)
+```
+
+**Configuration:**
+
+```sql
+CREATE TABLE cleanup_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled BOOLEAN NOT NULL DEFAULT 0,
+    interval_minutes INTEGER NOT NULL DEFAULT 1440,
+    namespace_filter TEXT,
+    pod_filter TEXT,
+    dry_run BOOLEAN NOT NULL DEFAULT 0,
+    last_run_at TIMESTAMP,
+    last_deleted_count INTEGER NOT NULL DEFAULT 0,
+    last_deleted_bytes INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+**API Endpoints:**
+
+**GET /api/cleanup/config** - Retrieve cleanup configuration
+```bash
+curl http://dumpserver:8080/api/cleanup/config
+```
+
+Response:
+```json
+{
+  "id": 1,
+  "enabled": true,
+  "interval_minutes": 1440,
+  "namespace_filter": "default,production",
+  "pod_filter": "myapp-*",
+  "dry_run": false,
+  "last_run_at": "2026-01-23T15:00:00Z",
+  "last_deleted_count": 5,
+  "last_deleted_bytes": 524288,
+  "last_error": null
+}
+```
+
+**PUT /api/cleanup/config** - Update configuration and restart cleaner
+```bash
+curl -X PUT http://dumpserver:8080/api/cleanup/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "enabled": true,
+    "interval_minutes": 1440,
+    "namespace_filter": "default,production"
+  }'
+```
+
+**POST /api/cleanup/run** - Trigger immediate cleanup run
+```bash
+# Dry run (shows what would be deleted)
+curl -X POST http://dumpserver:8080/api/cleanup/run?dry_run=true
+
+# Actual run
+curl -X POST http://dumpserver:8080/api/cleanup/run
+```
+
+**Algorithm:**
+
+1. Query all dumps from database
+2. Apply namespace and pod filters (if configured)
+3. Group dumps by pod name
+4. For each unique namespace in dumps, query Kubernetes API for existing pods
+5. Build map of existing pods: `namespace/pod-name → true`
+6. For each pod in dump database:
+   - If not in existing pods map: delete all dumps for that pod
+7. Update status and return deleted counts
+
+**Requirements:**
+
+- Kubernetes client must be initialized (in-cluster config)
+- RBAC permissions to list pods in relevant namespaces
+- 30-second timeout per namespace query
+
+**Safety Mechanisms:**
+
+- Dry run mode for testing
+- Filters to limit scope (namespace, pod patterns)
+- Continues on per-namespace failures (partial success)
+- Records errors in database
+- Independent from retention pruning (won't accidentally delete too much)
+
+**UI Integration:**
+
+- Separate "Nonexistent Pod Cleanup" section in Data Management modal
+- Green theme to distinguish from auto-pruner (blue) and flush (red)
+- Enable/disable toggle
+- Interval configuration (default: 1440 minutes = 24 hours)
+- Namespace and pod filters
+- Dry run toggle
+- Status display (last run, deleted count, errors)
+- Test button (dry run)
+- Save button (updates config and restarts cleaner)
+
+**Best Practices:**
+
+**Development/Testing:**
+- Use `dry_run: true` initially
+- Set moderate interval (60 minutes) for testing
+- Use namespace filter to limit scope
+- Monitor logs for unexpected deletions
+
+**Production:**
+- Longer interval than auto-pruner (1440 minutes = daily)
+- Use filters to target specific namespaces if needed
+- Enable after verifying RBAC permissions work
+- Combine with auto-pruner for complete storage management
+
+**Common Patterns:**
+
+```bash
+# Daily cleanup of all namespaces
+interval_minutes: 1440
+namespace_filter: ""
+
+# Hourly cleanup of specific namespace
+interval_minutes: 60
+namespace_filter: "staging"
+
+# Weekly cleanup of test pods only
+interval_minutes: 10080
+pod_filter: "test-*"
+```
+
+**Logging:**
+
+```
+Nonexistent pod cleaner initialized
+Starting nonexistent pod cleanup (interval: 1440 minutes)
+Nonexistent pod cleanup: Starting (dry_run=false)
+Pod myapp-abc123 no longer exists, deleting 15 dumps (dry_run=false)
+Nonexistent pod cleanup: Completed in 2.5s (deleted 15 dumps, 2.1 MB)
+Manual nonexistent pod cleanup triggered (dry_run=true)
+Manual nonexistent pod cleanup: DRY RUN completed in 1.2s (would delete 5 dumps, 0.8 MB)
+Nonexistent pod cleanup stopped
+```
+
 ## Restart Tracking Implementation
 
 ### How It Works

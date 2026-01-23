@@ -9,13 +9,16 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ethan/oomwatcher/pkg/pprof"
+	"github.com/ethan/oomwatcher/pkg/pruner"
 	"github.com/ethan/oomwatcher/pkg/storage"
 	"github.com/ethan/oomwatcher/pkg/util"
 	"github.com/google/uuid"
@@ -43,12 +46,14 @@ type FileInfo struct {
 }
 
 var (
-	dataDir   = util.GetEnvOrDefault("DATA_DIR", "/data")
-	dumpsDir  = filepath.Join(dataDir, "dumps")
-	dbDir     = filepath.Join(dataDir, "db")
-	port      = util.GetEnvOrDefault("PORT", "8080")
-	db        *storage.DB
-	k8sClient *kubernetes.Clientset
+	dataDir      = util.GetEnvOrDefault("DATA_DIR", "/data")
+	dumpsDir     = filepath.Join(dataDir, "dumps")
+	dbDir        = filepath.Join(dataDir, "db")
+	port         = util.GetEnvOrDefault("PORT", "8080")
+	db           *storage.DB
+	k8sClient    *kubernetes.Clientset
+	autoPruner   *pruner.AutoPruner
+	podCleaner   *pruner.NonexistentPodCleaner
 )
 
 func main() {
@@ -90,6 +95,22 @@ func main() {
 		fmt.Printf("Warning: Not running in Kubernetes cluster (restart tracking disabled)\n")
 	}
 
+	// Initialize auto-pruner
+	autoPruner = pruner.New(db, k8sClient, dumpsDir)
+	if err := autoPruner.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to start auto-pruner: %v\n", err)
+	} else {
+		fmt.Println("Auto-pruner initialized")
+	}
+
+	// Initialize nonexistent pod cleaner
+	podCleaner = pruner.NewCleaner(db, k8sClient, dumpsDir)
+	if err := podCleaner.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to start pod cleaner: %v\n", err)
+	} else {
+		fmt.Println("Nonexistent pod cleaner initialized")
+	}
+
 	// Create pprof server for interactive profile viewing
 	pprofServer := pprof.NewServer(dumpsDir)
 
@@ -99,11 +120,43 @@ func main() {
 	http.HandleFunc("/api/stats", handleStats)
 	http.HandleFunc("/api/flush", handleFlush)
 	http.HandleFunc("/api/prune", handlePrune)
+	http.HandleFunc("/api/prune/config", handlePruneConfig)
+	http.HandleFunc("/api/prune/run", handlePruneRun)
+	http.HandleFunc("/api/cleanup/config", handleCleanupConfig)
+	http.HandleFunc("/api/cleanup/run", handleCleanupRun)
 	http.HandleFunc("/files/", handleDownload)
 	http.HandleFunc("/pprof/", pprofServer.ServeHTTP)
 	http.HandleFunc("/health", handleHealth)
 
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	// Setup graceful shutdown
+	server := &http.Server{Addr: ":" + port}
+
+	// Handle shutdown signals
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		<-sigChan
+		fmt.Println("\nShutting down gracefully...")
+
+		// Stop auto-pruner
+		if autoPruner != nil {
+			autoPruner.Stop()
+		}
+
+		// Stop pod cleaner
+		if podCleaner != nil {
+			podCleaner.Stop()
+		}
+
+		// Shutdown HTTP server
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		server.Shutdown(shutdownCtx)
+	}()
+
+	fmt.Printf("Server listening on port %s\n", port)
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
 		os.Exit(1)
 	}
@@ -374,6 +427,182 @@ func handlePrune(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Printf("✅ Pruned %d dumps (%.1f MB) across %d pods\n",
 		deletedCount, float64(deletedSize)/(1024*1024), len(deletedByPod))
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
+}
+
+// handlePruneConfig handles GET and PUT requests for auto-pruner configuration
+func handlePruneConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		// Get current configuration
+		config, err := db.GetPruneConfig()
+		if err != nil {
+			http.Error(w, fmt.Sprintf("failed to get config: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(config)
+
+	case http.MethodPut:
+		// Update configuration
+		var config storage.PruneConfig
+		if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
+			http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
+			return
+		}
+
+		// Update in database
+		if err := db.UpdatePruneConfig(&config); err != nil {
+			http.Error(w, fmt.Sprintf("failed to update config: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		// Restart auto-pruner with new configuration
+		if autoPruner != nil {
+			if err := autoPruner.Restart(); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: Failed to restart auto-pruner: %v\n", err)
+			} else {
+				fmt.Println("Auto-pruner restarted with new configuration")
+			}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{
+			"status": "success",
+			"message": "Configuration updated and auto-pruner restarted",
+		})
+
+	default:
+		http.Error(w, "method not allowed, use GET or PUT", http.StatusMethodNotAllowed)
+	}
+}
+
+// handlePruneRun triggers an immediate prune run (manual trigger)
+func handlePruneRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed, use POST", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Parse optional dry_run parameter
+	dryRun := r.URL.Query().Get("dry_run") == "true"
+
+	if autoPruner == nil {
+		http.Error(w, "auto-pruner not initialized", http.StatusInternalServerError)
+		return
+	}
+
+	// Trigger immediate run
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	deletedCount, deletedBytes, err := autoPruner.RunNow(ctx, dryRun)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("prune failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	response := map[string]interface{}{
+		"status":        "success",
+		"deleted_dumps": deletedCount,
+		"deleted_bytes": deletedBytes,
+		"dry_run":       dryRun,
+	}
+
+	if dryRun {
+		response["message"] = "Dry run completed - no files were actually deleted"
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
+}
+
+// handleCleanupConfig handles GET and PUT requests for nonexistent pod cleanup configuration
+func handleCleanupConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		// Get current configuration
+		config, err := db.GetCleanupConfig()
+		if err != nil {
+			http.Error(w, fmt.Sprintf("failed to get config: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(config)
+
+	case http.MethodPut:
+		// Update configuration
+		var config storage.CleanupConfig
+		if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
+			http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
+			return
+		}
+
+		// Update in database
+		if err := db.UpdateCleanupConfig(&config); err != nil {
+			http.Error(w, fmt.Sprintf("failed to update config: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		// Restart pod cleaner with new configuration
+		if podCleaner != nil {
+			if err := podCleaner.Restart(); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: Failed to restart pod cleaner: %v\n", err)
+			} else {
+				fmt.Println("Pod cleaner restarted with new configuration")
+			}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{
+			"status":  "success",
+			"message": "Configuration updated and pod cleaner restarted",
+		})
+
+	default:
+		http.Error(w, "method not allowed, use GET or PUT", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleCleanupRun triggers an immediate cleanup run (manual trigger)
+func handleCleanupRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed, use POST", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Parse optional dry_run parameter
+	dryRun := r.URL.Query().Get("dry_run") == "true"
+
+	if podCleaner == nil {
+		http.Error(w, "pod cleaner not initialized", http.StatusInternalServerError)
+		return
+	}
+
+	// Trigger immediate run
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	deletedCount, deletedBytes, err := podCleaner.RunNow(ctx, dryRun)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("cleanup failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	response := map[string]interface{}{
+		"status":        "success",
+		"deleted_dumps": deletedCount,
+		"deleted_bytes": deletedBytes,
+		"dry_run":       dryRun,
+	}
+
+	if dryRun {
+		response["message"] = "Dry run completed - no files were actually deleted"
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
