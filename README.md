@@ -64,6 +64,7 @@ This ensures you capture sufficient data during critical memory spikes while avo
 - **Web UI**: Browse, filter, search, and group dumps by namespace, deployment, or pod
 - **Interactive pprof**: View dumps directly in browser with flamegraphs and call graphs
 - **Heap Dump Diff View**: Select any 2 dumps to compare and identify memory growth patterns (shows allocation deltas, growing functions, and leak sources)
+- **Automatic Leak Detection**: AI-powered analysis identifies leak sources with confidence scoring, categorizes leak types (goroutine leaks, connection leaks, cache growth, etc.), and provides actionable suggestions
 - **Prometheus Metrics**: Full observability integration with `/metrics` endpoint for monitoring and alerting
 - **Auto-Pruner**: Configurable background pruning with retention policies (count/age/size/hybrid strategies)
 - **Cleanup Automation**: Automatic removal of dumps for deleted pods
@@ -283,12 +284,18 @@ Create dashboards to visualize:
 
 **In the browser:** Click "View" on any dump in the web UI to open the interactive pprof visualization with flamegraph, call graph, and top views.
 
-**Comparing dumps:** Select any 2 dumps using the checkboxes, then click "Compare Selected (2)" to see allocation deltas:
-- Growing functions highlighted in red
-- Shrinking functions in green
-- Top allocations ranked by delta
-- Flamegraph showing memory growth areas
-- Identify leak sources by comparing dumps over time
+**Comparing dumps:** Select any 2 dumps using the checkboxes:
+- Click **"Compare (2)"** for interactive diff view:
+  - Growing functions highlighted in red
+  - Shrinking functions in green
+  - Top allocations ranked by delta
+  - Flamegraph showing memory growth areas
+- Click **"🔍 Analyze"** for automatic leak detection:
+  - Identifies leak candidates with confidence scoring (HIGH/MEDIUM/LOW)
+  - Categorizes leak types (goroutine leaks, connection leaks, cache growth, buffer growth, etc.)
+  - Provides specific, actionable suggestions for each leak
+  - Ranks findings by severity and growth rate
+  - Shows evidence trail for each detected issue
 
 **Locally:** Download a dump and analyze with go tool pprof:
 
@@ -336,6 +343,7 @@ Supports both cgroup v1 and v2. The sidecar mounts the host's cgroup filesystem 
 | GET | `/files/<id>` | Download dump by ID |
 | GET | `/pprof/<id>/` | Interactive pprof web UI |
 | GET | `/pprof-diff/<base-file>/<compare-file>/` | Compare two dumps (diff view) |
+| POST | `/api/analyze-diff` | Automatic leak detection (JSON: base_id, compare_id) |
 | **Manual Operations** | | |
 | POST/DELETE | `/api/prune?confirm=true&keep=N&pod_name=X&prune_current=true` | Manual prune (retention-based) |
 | POST/DELETE | `/api/flush?confirm=true` | Delete all dumps and clear database |

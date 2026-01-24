@@ -1224,6 +1224,402 @@ func (s *Server) startPprofDiff(key, basePath, comparePath string) (*instance, e
 - Query parameter: `/pprof/{file}/?base={other-file}`
 - Rejected: Less clear, harder to parse, awkward URL structure
 
+## Automatic Leak Detection Implementation
+
+### Overview
+
+The automatic leak detection system analyzes two heap dumps to identify memory leaks using pattern recognition, heuristics, and growth analysis. It provides confidence-scored findings with actionable suggestions, making debugging significantly faster.
+
+### Architecture
+
+```
+User → UI (select 2) → "Analyze" → POST /api/analyze-diff
+                                           ↓
+                                    analyzer.LeakDetector
+                                           ↓
+                         Parse pprof profiles (google/pprof library)
+                                           ↓
+                         Calculate deltas per function
+                                           ↓
+                         Apply 8 leak detection heuristics
+                                           ↓
+                         Score & rank by severity/confidence
+                                           ↓
+                    Return LeakAnalysis JSON → Display in modal
+```
+
+### Data Model
+
+**Core Types** (`pkg/analyzer/types.go`):
+
+```go
+type LeakAnalysis struct {
+    BaseID, CompareID         string
+    BaseCapturedAt, CompareCapturedAt time.Time
+    TimeDelta                 float64  // hours
+
+    // Memory metrics
+    BaseMemoryBytes, CompareMemoryBytes int64
+    GrowthBytes               int64
+    GrowthPercent             float64
+    GrowthRateMBPerHour       float64
+
+    // Findings
+    LeakCandidates            []LeakCandidate
+    Summary                   string
+    Recommendation            string
+}
+
+type LeakCandidate struct {
+    Function                  string
+    SourceFile                string
+    Line                      int
+
+    // Growth metrics
+    BaseBytes, CompareBytes   int64
+    GrowthBytes               int64
+    GrowthPercent             float64
+
+    // Scoring
+    Confidence                ConfidenceLevel  // HIGH/MEDIUM/LOW
+    Severity                  SeverityLevel    // CRITICAL/HIGH/MEDIUM/LOW
+    Score                     float64          // 0-100
+
+    // Analysis
+    Category                  LeakCategory
+    Reason                    string
+    Suggestion                string
+    Evidence                  []string
+}
+```
+
+**Leak Categories**:
+- `GOROUTINE_LEAK` - Stack growth, goroutines that never exit
+- `CONNECTION_LEAK` - HTTP/database connections not closed
+- `CACHE_GROWTH` - Unbounded cache with no eviction
+- `BUFFER_GROWTH` - bytes.Buffer or strings.Builder accumulation
+- `STRING_CONCATENATION` - Inefficient string concatenation in loops
+- `SLICE_GROWTH` - Unbounded slice append
+- `MAP_GROWTH` - Unbounded map with no cleanup
+- `CLOSURE_LEAK` - Closures capturing variables that prevent GC
+- `UNKNOWN` - Generic growth pattern
+
+### Detection Algorithm
+
+**Phase 1: Parse Profiles**
+```go
+// Use github.com/google/pprof/profile library
+baseProfile, _ := profile.Parse(baseDumpBytes)
+compareProfile, _ := profile.Parse(compareDumpBytes)
+
+// Extract "inuse_space" sample type (current memory usage)
+// Aggregate allocations by function name
+```
+
+**Phase 2: Calculate Deltas**
+```go
+// For each function in compare profile:
+delta := AllocationDelta{
+    Function:      funcName,
+    BaseBytes:     baseAlloc.Bytes,
+    CompareBytes:  compareAlloc.Bytes,
+    GrowthBytes:   compareAlloc.Bytes - baseAlloc.Bytes,
+    GrowthPercent: (growth / base) * 100,
+}
+
+// Filter: growth >= 1MB AND growth% >= 10%
+```
+
+**Phase 3: Apply Heuristics** (`pkg/analyzer/heuristics.go`)
+
+Each heuristic checks function names and source paths for patterns:
+
+1. **Goroutine Leak Detection**
+   - Pattern: `runtime.newstack`, `runtime.morestack`, `runtime.newproc`
+   - Evidence: Estimate goroutine count (growth MB / 0.002 MB per stack)
+   - Confidence: HIGH (runtime patterns are definitive)
+   - Suggestion: "Check for goroutines that never exit. Look for missing channel closes or context cancellations."
+
+2. **Connection Leak Detection**
+   - Pattern: `net/http.(*persistconn)`, `database/sql.(*db)`, `bufio.newreader`
+   - Evidence: Network layer growth
+   - Confidence: HIGH for HTTP/DB patterns
+   - Suggestion: "Ensure response bodies are closed (defer resp.Body.Close()). Check connection pool configuration."
+
+3. **Cache Growth Detection**
+   - Pattern: function/path contains "cache", "lru", "ttl", "memoize"
+   - Evidence: Growth percentage (e.g., "Cache doubled in size")
+   - Confidence: HIGH when pattern matches
+   - Suggestion: "Add size limit to cache (max entries or max bytes). Implement LRU or TTL-based eviction."
+
+4. **Buffer Growth Detection**
+   - Pattern: `bytes.buffer`, `strings.builder`, `bufio`
+   - Confidence: MEDIUM
+   - Suggestion: "Reset or reuse buffers. Consider pooling with sync.Pool."
+
+5. **String Concatenation Detection**
+   - Pattern: function contains "string" + "concat", or high string growth
+   - Confidence: MEDIUM
+   - Suggestion: "Use strings.Builder or bytes.Buffer instead of += for string concatenation"
+
+6. **Slice Growth Detection**
+   - Pattern: `makeslice`, `growslice`, `append` with >20MB growth
+   - Confidence: MEDIUM
+   - Suggestion: "Add capacity limits to slices. Clear old entries periodically. Consider ring buffer."
+
+7. **Map Growth Detection**
+   - Pattern: `makemap`, `mapassign`, `mapaccess` with >20MB growth
+   - Evidence: Estimate entry count (growth / avg entry size)
+   - Confidence: MEDIUM
+   - Suggestion: "Add size limits to maps. Implement periodic cleanup or TTL-based map."
+
+8. **Closure Leak Detection**
+   - Pattern: function contains ".func" or "closure" with >5MB growth
+   - Confidence: MEDIUM
+   - Suggestion: "Check for captured variables in closures that prevent GC. Avoid creating closures in loops."
+
+**Phase 4: Confidence Upgrade**
+```go
+// Upgrade confidence based on growth characteristics:
+- Growth > 50MB → upgrade LOW to MEDIUM
+- Growth % > 500% → upgrade to HIGH
+- Growth rate > 50 MB/hour → upgrade to MEDIUM
+```
+
+**Phase 5: Calculate Score**
+```go
+score := 0.0
+
+// Base score on magnitude (2 points per MB)
+score += (growthMB * 2)
+
+// Bonus for high percentage growth
+if growthPercent > 200: score += 30
+if growthPercent > 100: score += 20
+if growthPercent > 50:  score += 10
+
+// Bonus for confidence level
+if HIGH:   score *= 1.5
+if MEDIUM: score *= 1.2
+
+// Bonus for known pattern
+if category != UNKNOWN: score += 15
+
+// Cap at 100
+```
+
+**Phase 6: Severity Classification**
+```go
+if growth >= 100MB: CRITICAL
+if growth >= 50MB:  HIGH
+if growth >= 10MB:  MEDIUM
+if growth < 10MB:   LOW
+```
+
+**Phase 7: Generate Summary**
+```go
+"N high-confidence leaks detected, growing at X.X MB/hour (total growth: Y.Y MB)"
+```
+
+### API Implementation
+
+**Endpoint**: `POST /api/analyze-diff`
+
+**Request**:
+```json
+{
+  "base_id": "abc-123",
+  "compare_id": "def-456"
+}
+```
+
+**Response**:
+```json
+{
+  "base_id": "abc-123",
+  "compare_id": "def-456",
+  "base_captured_at": "2026-01-24T10:00:00Z",
+  "compare_captured_at": "2026-01-24T12:00:00Z",
+  "time_delta_hours": 2.0,
+  "base_memory_bytes": 104857600,
+  "compare_memory_bytes": 157286400,
+  "growth_bytes": 52428800,
+  "growth_percent": 50.0,
+  "growth_rate_mb_per_hour": 25.0,
+  "summary": "2 high-confidence leaks detected, growing at 25.0 MB/hour",
+  "recommendation": "URGENT: Investigate main.(*Cache).Set immediately...",
+  "leak_candidates": [
+    {
+      "function": "main.(*Cache).Set",
+      "source_file": "/app/cache/cache.go",
+      "line": 42,
+      "base_bytes": 16777216,
+      "compare_bytes": 58720256,
+      "growth_bytes": 41943040,
+      "growth_percent": 250.0,
+      "confidence": "HIGH",
+      "severity": "CRITICAL",
+      "score": 95.5,
+      "category": "CACHE_GROWTH",
+      "reason": "Unbounded cache growth detected",
+      "suggestion": "Add size limit to cache (max entries or max bytes). Implement LRU or TTL-based eviction policy.",
+      "evidence": [
+        "Cache-related function detected",
+        "Cache doubled in size (250% growth)"
+      ]
+    }
+  ]
+}
+```
+
+**Handler** (`cmd/dumpserver/main.go`):
+```go
+func handleAnalyzeDiff(w http.ResponseWriter, r *http.Request) {
+    // Parse request (base_id, compare_id)
+    // Fetch dump metadata from database
+    // Get file paths
+    // Run analysis
+    detector := analyzer.NewLeakDetector()
+    analysis, err := detector.AnalyzeDumps(
+        basePath, comparePath,
+        baseDump.CapturedAt, compareDump.CapturedAt,
+    )
+    // Return JSON
+}
+```
+
+### UI Implementation
+
+**Dual Button Interface**:
+- When 2 dumps selected:
+  - **"Compare (2)"** button (blue) - Opens interactive diff view
+  - **"🔍 Analyze"** button (red gradient) - Runs leak detection
+
+**Modal Layout**:
+```
+┌─────────────────────────────────────┐
+│  🔍 Leak Analysis Results       [×] │
+├─────────────────────────────────────┤
+│ [Loading spinner + "Analyzing..."]  │  ← While fetching
+│                                     │
+│ Summary: "2 high-confidence leaks" │  ← After analysis
+│ Recommendation: "URGENT: ..."      │
+│                                     │
+│ Stats: [Growth] [Rate] [Time]      │
+│                                     │
+│ Leak Candidates:                    │
+│ ┌─────────────────────────────────┐ │
+│ │ #1 main.(*Cache).Set   [HIGH]  │ │
+│ │    [CRITICAL] [Score: 95]       │ │
+│ │    Category: CACHE_GROWTH       │ │
+│ │    Issue: Unbounded cache...    │ │
+│ │    💡 Add size limit to cache   │ │
+│ │    Evidence:                    │ │
+│ │    • Cache doubled (250%)       │ │
+│ └─────────────────────────────────┘ │
+└─────────────────────────────────────┘
+```
+
+**Color Coding**:
+- **CRITICAL**: Red border/background
+- **HIGH**: Orange border/background
+- **MEDIUM**: Yellow border/background
+- **LOW**: Green border/background
+
+**Confidence Badges**:
+- **HIGH**: Red badge
+- **MEDIUM**: Yellow badge
+- **LOW**: Green badge
+
+**JavaScript** (`index.html`):
+```javascript
+function analyzeDumps() {
+    // Determine older (base) vs newer (compare)
+    // Show modal with loading state
+
+    fetch('/api/analyze-diff', {
+        method: 'POST',
+        body: JSON.stringify({ base_id, compare_id })
+    })
+    .then(response => response.json())
+    .then(analysis => displayAnalysisResults(analysis))
+}
+
+function displayAnalysisResults(analysis) {
+    // Render summary, recommendation, stats
+    // Render each leak candidate as a card
+    // Color-code by severity
+    // Show badges for confidence/severity/score
+}
+```
+
+### Design Decisions
+
+**Why pattern-based heuristics instead of ML?**
+- Deterministic and explainable (users can understand WHY)
+- No training data required
+- Fast (sub-second analysis)
+- High precision for known patterns
+- Can be tuned and extended easily
+
+**Why pprof library instead of command-line parsing?**
+- Programmatic access to allocation data
+- Type-safe data structures
+- Better error handling
+- More efficient (no subprocess overhead)
+- Access to detailed function/source location info
+
+**Why dual button UI?**
+- "Compare" for visual inspection (human-driven)
+- "Analyze" for automated diagnosis (AI-driven)
+- Users can choose workflow based on need
+- Both workflows complement each other
+
+**Why confidence scoring?**
+- Reduces false positives
+- Helps users prioritize (HIGH confidence first)
+- Transparently communicates certainty
+- Allows filtering in future enhancements
+
+**Why evidence trail?**
+- Builds trust in findings
+- Helps users verify detection logic
+- Useful for debugging detector itself
+- Educational for users learning leak patterns
+
+### Thresholds and Tuning
+
+**Default Thresholds** (configurable):
+```go
+MinGrowthBytes:      1 MB   // Ignore smaller changes
+MinGrowthPercent:    10%    // Ignore small % changes
+HighConfidenceBytes: 50 MB  // Threshold for HIGH confidence
+CriticalBytes:       100 MB // Threshold for CRITICAL severity
+```
+
+**Tuning Recommendations**:
+- For low-memory services (<512MB): Lower thresholds (0.5MB, 5%)
+- For high-memory services (>4GB): Raise thresholds (10MB, 20%)
+- For noisy apps: Increase confidence requirements
+- For strict environments: Lower CRITICAL threshold (50MB)
+
+### Known Limitations
+
+**Current Limitations**:
+- Only analyzes inuse_space (not alloc_space or other sample types)
+- Requires both dumps to be from same binary (function names must match)
+- Pattern matching is case-insensitive (may miss some patterns)
+- Cannot detect leaks that span >2 dumps (no trend analysis yet)
+- No historical tracking (each analysis is independent)
+
+**Future Enhancements**:
+- Trend analysis across multiple dumps (monotonic growth detection)
+- Database storage of leak candidates for tracking
+- False positive suppression (user feedback loop)
+- Integration with git to show source code snippets
+- Custom heuristics via config file
+- Leak prediction (estimate time to OOM)
+
 ### Alternative Options Considered
 
 **Option 1: Client-side analysis** (not chosen)

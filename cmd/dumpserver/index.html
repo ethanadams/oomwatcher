@@ -129,7 +129,7 @@
         <div class="bg-white rounded-lg shadow overflow-hidden overflow-x-auto">
             <div class="px-6 py-4 border-b border-gray-200">
                 <h2 class="text-xl font-semibold text-gray-800">Heap Dumps</h2>
-                <p class="text-sm text-gray-600 mt-1">💡 Select 2 dumps to compare and identify memory growth patterns</p>
+                <p class="text-sm text-gray-600 mt-1">💡 Select 2 dumps to <strong>Compare</strong> (interactive diff) or <strong>Analyze</strong> (automatic leak detection)</p>
             </div>
             <div id="dumps-container">
                 <!-- Dumps will be rendered here by JavaScript -->
@@ -444,6 +444,63 @@
         </div>
     </div>
 
+    <!-- Leak Analysis Modal -->
+    <div id="leak-analysis-modal" class="hidden fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-50">
+        <div class="bg-white rounded-lg shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+            <!-- Modal Header -->
+            <div class="bg-gradient-to-r from-red-600 to-orange-600 text-white px-6 py-4 rounded-t-lg flex justify-between items-center">
+                <h2 class="text-xl font-semibold">🔍 Leak Analysis Results</h2>
+                <button onclick="closeLeakAnalysisModal()" class="text-white hover:text-gray-200 text-2xl">&times;</button>
+            </div>
+
+            <!-- Modal Body -->
+            <div class="p-6">
+                <div id="analysis-loading" class="text-center py-8">
+                    <div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+                    <p class="mt-4 text-gray-600">Analyzing heap dumps...</p>
+                </div>
+
+                <div id="analysis-content" class="hidden">
+                    <!-- Summary -->
+                    <div class="bg-blue-50 border-l-4 border-blue-500 p-4 mb-6">
+                        <h3 class="font-semibold text-blue-900 mb-2">Summary</h3>
+                        <p id="analysis-summary" class="text-blue-800"></p>
+                    </div>
+
+                    <!-- Recommendation -->
+                    <div class="bg-yellow-50 border-l-4 border-yellow-500 p-4 mb-6">
+                        <h3 class="font-semibold text-yellow-900 mb-2">Recommendation</h3>
+                        <p id="analysis-recommendation" class="text-yellow-800"></p>
+                    </div>
+
+                    <!-- Memory Growth Stats -->
+                    <div class="grid grid-cols-3 gap-4 mb-6">
+                        <div class="bg-gray-50 p-4 rounded">
+                            <div class="text-sm text-gray-600">Total Growth</div>
+                            <div id="growth-bytes" class="text-2xl font-bold text-gray-900"></div>
+                        </div>
+                        <div class="bg-gray-50 p-4 rounded">
+                            <div class="text-sm text-gray-600">Growth Rate</div>
+                            <div id="growth-rate" class="text-2xl font-bold text-gray-900"></div>
+                        </div>
+                        <div class="bg-gray-50 p-4 rounded">
+                            <div class="text-sm text-gray-600">Time Delta</div>
+                            <div id="time-delta" class="text-2xl font-bold text-gray-900"></div>
+                        </div>
+                    </div>
+
+                    <!-- Leak Candidates -->
+                    <div class="mb-4">
+                        <h3 class="text-lg font-semibold mb-3">Leak Candidates</h3>
+                        <div id="leak-candidates-list" class="space-y-3">
+                            <!-- Candidates will be rendered here -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
         // Data from server
         const dumps = {{.DumpsJSON}};
@@ -520,7 +577,10 @@
             // Start new timer if interval > 0 and not paused
             if (interval > 0 && !refreshPaused) {
                 refreshTimer = setInterval(() => {
-                    location.reload();
+                    // Don't refresh if dumps are selected (user is preparing to compare/analyze)
+                    if (selectedDumps.size === 0) {
+                        location.reload();
+                    }
                 }, interval * 1000);
             }
         }
@@ -954,19 +1014,32 @@
 
         function updateCompareButton() {
             let compareBtn = document.getElementById('compare-btn');
+            let analyzeBtn = document.getElementById('analyze-btn');
             const count = selectedDumps.size;
 
             if (count === 2) {
-                // Show or update the compare button
+                // Show compare button
                 if (!compareBtn) {
                     compareBtn = document.createElement('button');
                     compareBtn.id = 'compare-btn';
-                    compareBtn.className = 'fixed bottom-6 right-6 px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg shadow-lg hover:bg-blue-700 transition-colors z-50';
+                    compareBtn.className = 'fixed bottom-6 right-60 px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg shadow-lg hover:bg-blue-700 transition-colors z-50';
                     compareBtn.onclick = compareDumps;
                     document.body.appendChild(compareBtn);
                 }
-                compareBtn.textContent = `Compare Selected (2)`;
+                compareBtn.textContent = `Compare (2)`;
+                compareBtn.className = 'fixed bottom-6 right-60 px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg shadow-lg hover:bg-blue-700 transition-colors z-50';
                 compareBtn.style.display = 'block';
+
+                // Show analyze button
+                if (!analyzeBtn) {
+                    analyzeBtn = document.createElement('button');
+                    analyzeBtn.id = 'analyze-btn';
+                    analyzeBtn.className = 'fixed bottom-6 right-6 px-6 py-3 bg-gradient-to-r from-red-600 to-orange-600 text-white font-semibold rounded-lg shadow-lg hover:from-red-700 hover:to-orange-700 transition-colors z-50';
+                    analyzeBtn.onclick = analyzeDumps;
+                    document.body.appendChild(analyzeBtn);
+                }
+                analyzeBtn.innerHTML = `🔍 Analyze`;
+                analyzeBtn.style.display = 'block';
             } else if (count > 2) {
                 // Update button to show too many selected
                 if (!compareBtn) {
@@ -980,10 +1053,18 @@
                 compareBtn.className = 'fixed bottom-6 right-6 px-6 py-3 bg-gray-400 text-white font-semibold rounded-lg shadow-lg cursor-not-allowed z-50';
                 compareBtn.onclick = null;
                 compareBtn.style.display = 'block';
+
+                // Hide analyze button
+                if (analyzeBtn) {
+                    analyzeBtn.style.display = 'none';
+                }
             } else {
-                // Hide the compare button
+                // Hide both buttons
                 if (compareBtn) {
                     compareBtn.style.display = 'none';
+                }
+                if (analyzeBtn) {
+                    analyzeBtn.style.display = 'none';
                 }
             }
         }
@@ -1019,6 +1100,204 @@
             // Open diff view in new tab
             const diffUrl = `/pprof-diff/${baseFile}/${compareFile}/`;
             window.open(diffUrl, '_blank');
+        }
+
+        function analyzeDumps() {
+            if (selectedDumps.size !== 2) {
+                alert('Please select exactly 2 dumps to analyze');
+                return;
+            }
+
+            const [dumpId1, dumpId2] = Array.from(selectedDumps);
+            const dump1 = dumps.find(d => d.id === dumpId1);
+            const dump2 = dumps.find(d => d.id === dumpId2);
+
+            if (!dump1 || !dump2) {
+                alert('Could not find selected dumps');
+                return;
+            }
+
+            // Determine which is older (base) and which is newer (compare)
+            const date1 = new Date(dump1.captured_at);
+            const date2 = new Date(dump2.captured_at);
+
+            let baseId, compareId;
+            if (date1 < date2) {
+                baseId = dump1.id;
+                compareId = dump2.id;
+            } else {
+                baseId = dump2.id;
+                compareId = dump1.id;
+            }
+
+            // Show modal with loading state
+            showLeakAnalysisModal();
+
+            // Call API
+            fetch('/api/analyze-diff', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    base_id: baseId,
+                    compare_id: compareId
+                })
+            })
+            .then(response => {
+                if (!response.ok) {
+                    return response.text().then(text => {
+                        throw new Error(text || 'Analysis failed');
+                    });
+                }
+                return response.json();
+            })
+            .then(analysis => {
+                displayAnalysisResults(analysis);
+            })
+            .catch(error => {
+                alert('Analysis failed: ' + error.message);
+                closeLeakAnalysisModal();
+            });
+        }
+
+        function showLeakAnalysisModal() {
+            document.getElementById('leak-analysis-modal').classList.remove('hidden');
+            document.getElementById('analysis-loading').classList.remove('hidden');
+            document.getElementById('analysis-content').classList.add('hidden');
+        }
+
+        function closeLeakAnalysisModal() {
+            document.getElementById('leak-analysis-modal').classList.add('hidden');
+        }
+
+        function displayAnalysisResults(analysis) {
+            // Hide loading, show content
+            document.getElementById('analysis-loading').classList.add('hidden');
+            document.getElementById('analysis-content').classList.remove('hidden');
+
+            // Set summary and recommendation
+            document.getElementById('analysis-summary').textContent = analysis.summary;
+            document.getElementById('analysis-recommendation').textContent = analysis.recommendation;
+
+            // Set stats
+            document.getElementById('growth-bytes').textContent = formatSize(analysis.growth_bytes);
+            document.getElementById('growth-rate').textContent = analysis.growth_rate_mb_per_hour.toFixed(1) + ' MB/hr';
+            document.getElementById('time-delta').textContent = analysis.time_delta_hours.toFixed(1) + ' hours';
+
+            // Render leak candidates
+            const candidatesList = document.getElementById('leak-candidates-list');
+            candidatesList.innerHTML = '';
+
+            if (analysis.leak_candidates.length === 0) {
+                candidatesList.innerHTML = '<p class="text-gray-600 italic">No significant leaks detected</p>';
+                return;
+            }
+
+            analysis.leak_candidates.forEach((candidate, index) => {
+                const card = document.createElement('div');
+                card.className = 'border rounded-lg p-4 ' + getSeverityClass(candidate.severity);
+
+                const header = document.createElement('div');
+                header.className = 'flex justify-between items-start mb-2';
+
+                const title = document.createElement('div');
+                title.className = 'flex-1';
+                title.innerHTML = `
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="font-semibold text-lg">#${index + 1}</span>
+                        <span class="font-mono text-sm">${escapeHtml(candidate.function)}</span>
+                    </div>
+                    ${candidate.source_file ? `<div class="text-xs text-gray-600 font-mono">${escapeHtml(candidate.source_file)}:${candidate.line}</div>` : ''}
+                `;
+
+                const badges = document.createElement('div');
+                badges.className = 'flex gap-2';
+                badges.innerHTML = `
+                    <span class="${getConfidenceBadgeClass(candidate.confidence)}">${candidate.confidence}</span>
+                    <span class="${getSeverityBadgeClass(candidate.severity)}">${candidate.severity}</span>
+                    <span class="px-2 py-1 text-xs font-semibold rounded bg-purple-100 text-purple-800">Score: ${candidate.score.toFixed(0)}</span>
+                `;
+
+                header.appendChild(title);
+                header.appendChild(badges);
+                card.appendChild(header);
+
+                // Category and growth
+                const details = document.createElement('div');
+                details.className = 'mb-3';
+                details.innerHTML = `
+                    <div class="flex gap-4 text-sm">
+                        <span class="text-gray-700"><strong>Category:</strong> ${candidate.category.replace(/_/g, ' ')}</span>
+                        <span class="text-gray-700"><strong>Growth:</strong> ${formatSize(candidate.growth_bytes)} (+${candidate.growth_percent.toFixed(0)}%)</span>
+                    </div>
+                `;
+                card.appendChild(details);
+
+                // Reason
+                const reason = document.createElement('div');
+                reason.className = 'mb-2';
+                reason.innerHTML = `<p class="text-gray-800"><strong>Issue:</strong> ${escapeHtml(candidate.reason)}</p>`;
+                card.appendChild(reason);
+
+                // Suggestion
+                const suggestion = document.createElement('div');
+                suggestion.className = 'mb-3';
+                suggestion.innerHTML = `<p class="text-blue-800"><strong>💡 Suggestion:</strong> ${escapeHtml(candidate.suggestion)}</p>`;
+                card.appendChild(suggestion);
+
+                // Evidence
+                if (candidate.evidence && candidate.evidence.length > 0) {
+                    const evidence = document.createElement('div');
+                    evidence.innerHTML = '<p class="text-xs font-semibold text-gray-600 mb-1">Evidence:</p>';
+                    const evidenceList = document.createElement('ul');
+                    evidenceList.className = 'list-disc list-inside text-xs text-gray-600';
+                    candidate.evidence.forEach(item => {
+                        const li = document.createElement('li');
+                        li.textContent = item;
+                        evidenceList.appendChild(li);
+                    });
+                    evidence.appendChild(evidenceList);
+                    card.appendChild(evidence);
+                }
+
+                candidatesList.appendChild(card);
+            });
+        }
+
+        function getSeverityClass(severity) {
+            switch (severity) {
+                case 'CRITICAL': return 'border-red-500 bg-red-50';
+                case 'HIGH': return 'border-orange-500 bg-orange-50';
+                case 'MEDIUM': return 'border-yellow-500 bg-yellow-50';
+                case 'LOW': return 'border-green-500 bg-green-50';
+                default: return 'border-gray-300 bg-gray-50';
+            }
+        }
+
+        function getConfidenceBadgeClass(confidence) {
+            switch (confidence) {
+                case 'HIGH': return 'px-2 py-1 text-xs font-semibold rounded bg-red-100 text-red-800';
+                case 'MEDIUM': return 'px-2 py-1 text-xs font-semibold rounded bg-yellow-100 text-yellow-800';
+                case 'LOW': return 'px-2 py-1 text-xs font-semibold rounded bg-green-100 text-green-800';
+                default: return 'px-2 py-1 text-xs font-semibold rounded bg-gray-100 text-gray-800';
+            }
+        }
+
+        function getSeverityBadgeClass(severity) {
+            switch (severity) {
+                case 'CRITICAL': return 'px-2 py-1 text-xs font-semibold rounded bg-red-600 text-white';
+                case 'HIGH': return 'px-2 py-1 text-xs font-semibold rounded bg-orange-600 text-white';
+                case 'MEDIUM': return 'px-2 py-1 text-xs font-semibold rounded bg-yellow-600 text-white';
+                case 'LOW': return 'px-2 py-1 text-xs font-semibold rounded bg-blue-600 text-white';
+                default: return 'px-2 py-1 text-xs font-semibold rounded bg-gray-600 text-white';
+            }
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
         }
 
         function formatSize(bytes) {

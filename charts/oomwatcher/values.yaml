@@ -9,7 +9,7 @@ oomwatcher:
   image:
     repository: ghcr.io/ethanadams/oomwatcher
     tag: latest
-    pullPolicy: IfNotPresent
+    pullPolicy: Always
 
   # -- Memory threshold percentage to trigger heap dump
   memoryThreshold: 90
@@ -39,7 +39,7 @@ dumpserver:
   image:
     repository: ghcr.io/ethanadams/dumpserver
     tag: latest
-    pullPolicy: IfNotPresent
+    pullPolicy: Always
 
   replicaCount: 1
 

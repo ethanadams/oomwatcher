@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethan/oomwatcher/pkg/analyzer"
 	"github.com/ethan/oomwatcher/pkg/metrics"
 	"github.com/ethan/oomwatcher/pkg/pprof"
 	"github.com/ethan/oomwatcher/pkg/pruner"
@@ -135,6 +136,7 @@ func main() {
 	http.HandleFunc("/files/", handleDownload)
 	http.HandleFunc("/pprof/", pprofServer.ServeHTTP)
 	http.HandleFunc("/pprof-diff/", pprofServer.ServeDiffHTTP)
+	http.HandleFunc("/api/analyze-diff", handleAnalyzeDiff)
 	http.HandleFunc("/health", handleHealth)
 	http.Handle("/metrics", promhttp.Handler())
 
@@ -998,6 +1000,79 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(stats)
+}
+
+// handleAnalyzeDiff performs automatic leak detection on two dumps
+func handleAnalyzeDiff(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Parse request body
+	var req struct {
+		BaseID    string `json:"base_id"`
+		CompareID string `json:"compare_id"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if req.BaseID == "" || req.CompareID == "" {
+		http.Error(w, "base_id and compare_id are required", http.StatusBadRequest)
+		return
+	}
+
+	// Get dump metadata from database
+	baseDump, err := db.GetDump(req.BaseID)
+	if err != nil {
+		http.Error(w, "Base dump not found: "+err.Error(), http.StatusNotFound)
+		return
+	}
+
+	compareDump, err := db.GetDump(req.CompareID)
+	if err != nil {
+		http.Error(w, "Compare dump not found: "+err.Error(), http.StatusNotFound)
+		return
+	}
+
+	// Get file paths
+	basePath := filepath.Join(dumpsDir, baseDump.FilePath)
+	comparePath := filepath.Join(dumpsDir, compareDump.FilePath)
+
+	// Verify files exist
+	if _, err := os.Stat(basePath); os.IsNotExist(err) {
+		http.Error(w, "Base dump file not found", http.StatusNotFound)
+		return
+	}
+	if _, err := os.Stat(comparePath); os.IsNotExist(err) {
+		http.Error(w, "Compare dump file not found", http.StatusNotFound)
+		return
+	}
+
+	// Run leak detection analysis
+	detector := analyzer.NewLeakDetector()
+	analysis, err := detector.AnalyzeDumps(
+		basePath,
+		comparePath,
+		baseDump.CapturedAt,
+		compareDump.CapturedAt,
+	)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error analyzing dumps: %v\n", err)
+		http.Error(w, "Analysis failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// Add dump IDs to response
+	analysis.BaseID = req.BaseID
+	analysis.CompareID = req.CompareID
+
+	// Return analysis results
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(analysis)
 }
 
 func handleDownload(w http.ResponseWriter, r *http.Request) {
