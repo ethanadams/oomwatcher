@@ -129,6 +129,7 @@
         <div class="bg-white rounded-lg shadow overflow-hidden overflow-x-auto">
             <div class="px-6 py-4 border-b border-gray-200">
                 <h2 class="text-xl font-semibold text-gray-800">Heap Dumps</h2>
+                <p class="text-sm text-gray-600 mt-1">💡 Select 2 dumps to compare and identify memory growth patterns</p>
             </div>
             <div id="dumps-container">
                 <!-- Dumps will be rendered here by JavaScript -->
@@ -450,6 +451,7 @@
         let sortField = 'captured_at';
         let sortDirection = 'desc';
         let refreshTimer = null;
+        let selectedDumps = new Set(); // Track selected dumps for comparison
 
         // Initialize
         document.addEventListener('DOMContentLoaded', function() {
@@ -744,6 +746,7 @@
             let html = '<table class="w-full divide-y divide-gray-200">';
             html += '<thead class="bg-gray-50">';
             html += '<tr>';
+            html += '<th class="px-3 py-3 text-left"><input type="checkbox" id="select-all" onclick="toggleSelectAll()" class="rounded border-gray-300 cursor-pointer"></th>';
             html += `<th onclick="sortDumps('filename')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Filename${sortIcon('filename')}</th>`;
             html += `<th onclick="sortDumps('namespace')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Namespace${sortIcon('namespace')}</th>`;
             html += `<th onclick="sortDumps('pod_name')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Pod${sortIcon('pod_name')}</th>`;
@@ -755,7 +758,9 @@
             html += '</tr></thead><tbody class="bg-white divide-y divide-gray-200">';
 
             dumps.forEach(dump => {
-                html += '<tr class="hover:bg-gray-50">';
+                const isSelected = selectedDumps.has(dump.id);
+                html += `<tr class="hover:bg-gray-50 ${isSelected ? 'bg-blue-50' : ''}">`;
+                html += `<td class="px-3 py-4"><input type="checkbox" ${isSelected ? 'checked' : ''} onclick="toggleDumpSelection('${dump.id}')" class="rounded border-gray-300 cursor-pointer"></td>`;
                 html += `<td class="px-6 py-4 text-sm text-gray-900 font-mono">${dump.filename}</td>`;
                 html += `<td class="px-6 py-4 text-sm text-gray-600">${dump.namespace}</td>`;
                 html += `<td class="px-6 py-4 text-sm text-gray-600">${dump.pod_name}</td>`;
@@ -835,6 +840,7 @@
             let html = '<table class="w-full divide-y divide-gray-200">';
             html += '<thead class="bg-gray-50">';
             html += '<tr>';
+            html += '<th class="px-3 py-3 text-left"><input type="checkbox" id="select-all" onclick="toggleSelectAll()" class="rounded border-gray-300 cursor-pointer"></th>';
             html += `<th onclick="sortDumps('filename')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Filename${sortIcon('filename')}</th>`;
             html += `<th onclick="sortDumps('namespace')" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase cursor-pointer hover:bg-gray-100">Namespace${sortIcon('namespace')}</th>`;
             html += `<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Restart</th>`;
@@ -851,12 +857,14 @@
                 // Add restart boundary marker if restart count changed
                 if (index > 0 && currentRestart !== null && lastRestartCount !== null && currentRestart !== lastRestartCount) {
                     html += '<tr class="bg-red-50 border-t-4 border-red-500">';
-                    html += '<td colspan="7" class="px-6 py-3 text-center text-sm font-bold text-red-700">';
+                    html += '<td colspan="8" class="px-6 py-3 text-center text-sm font-bold text-red-700">';
                     html += `🔄 Pod Restart (${lastRestartCount} → ${currentRestart})`;
                     html += '</td></tr>';
                 }
 
-                html += '<tr class="hover:bg-gray-50">';
+                const isSelected = selectedDumps.has(dump.id);
+                html += `<tr class="hover:bg-gray-50 ${isSelected ? 'bg-blue-50' : ''}">`;
+                html += `<td class="px-3 py-4"><input type="checkbox" ${isSelected ? 'checked' : ''} onclick="toggleDumpSelection('${dump.id}')" class="rounded border-gray-300 cursor-pointer"></td>`;
                 html += `<td class="px-6 py-4 text-sm text-gray-900 font-mono">${dump.filename}</td>`;
                 html += `<td class="px-6 py-4 text-sm text-gray-600">${dump.namespace}</td>`;
                 html += `<td class="px-6 py-4 text-sm text-gray-600">${currentRestart !== null ? currentRestart : '-'}</td>`;
@@ -918,6 +926,99 @@
             if (pct >= 80) return 'text-orange-600';
             if (pct >= 70) return 'text-yellow-600';
             return 'text-green-600';
+        }
+
+        // Dump selection for comparison
+        function toggleDumpSelection(dumpId) {
+            if (selectedDumps.has(dumpId)) {
+                selectedDumps.delete(dumpId);
+            } else {
+                selectedDumps.add(dumpId);
+            }
+            updateCompareButton();
+            renderDumps(); // Re-render to update checkbox states and highlighting
+        }
+
+        function toggleSelectAll() {
+            const selectAllCheckbox = document.getElementById('select-all');
+            if (selectAllCheckbox.checked) {
+                // Select all visible dumps
+                filteredDumps.forEach(dump => selectedDumps.add(dump.id));
+            } else {
+                // Clear selection
+                selectedDumps.clear();
+            }
+            updateCompareButton();
+            renderDumps();
+        }
+
+        function updateCompareButton() {
+            let compareBtn = document.getElementById('compare-btn');
+            const count = selectedDumps.size;
+
+            if (count === 2) {
+                // Show or update the compare button
+                if (!compareBtn) {
+                    compareBtn = document.createElement('button');
+                    compareBtn.id = 'compare-btn';
+                    compareBtn.className = 'fixed bottom-6 right-6 px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg shadow-lg hover:bg-blue-700 transition-colors z-50';
+                    compareBtn.onclick = compareDumps;
+                    document.body.appendChild(compareBtn);
+                }
+                compareBtn.textContent = `Compare Selected (2)`;
+                compareBtn.style.display = 'block';
+            } else if (count > 2) {
+                // Update button to show too many selected
+                if (!compareBtn) {
+                    compareBtn = document.createElement('button');
+                    compareBtn.id = 'compare-btn';
+                    compareBtn.className = 'fixed bottom-6 right-6 px-6 py-3 bg-gray-400 text-white font-semibold rounded-lg shadow-lg cursor-not-allowed z-50';
+                    compareBtn.onclick = null;
+                    document.body.appendChild(compareBtn);
+                }
+                compareBtn.textContent = `${count} selected (select only 2)`;
+                compareBtn.className = 'fixed bottom-6 right-6 px-6 py-3 bg-gray-400 text-white font-semibold rounded-lg shadow-lg cursor-not-allowed z-50';
+                compareBtn.onclick = null;
+                compareBtn.style.display = 'block';
+            } else {
+                // Hide the compare button
+                if (compareBtn) {
+                    compareBtn.style.display = 'none';
+                }
+            }
+        }
+
+        function compareDumps() {
+            if (selectedDumps.size !== 2) {
+                alert('Please select exactly 2 dumps to compare');
+                return;
+            }
+
+            const [dumpId1, dumpId2] = Array.from(selectedDumps);
+            const dump1 = dumps.find(d => d.id === dumpId1);
+            const dump2 = dumps.find(d => d.id === dumpId2);
+
+            if (!dump1 || !dump2) {
+                alert('Could not find selected dumps');
+                return;
+            }
+
+            // Determine which is older (base) and which is newer (compare)
+            const date1 = new Date(dump1.captured_at);
+            const date2 = new Date(dump2.captured_at);
+
+            let baseFile, compareFile;
+            if (date1 < date2) {
+                baseFile = dump1.file_path;
+                compareFile = dump2.file_path;
+            } else {
+                baseFile = dump2.file_path;
+                compareFile = dump1.file_path;
+            }
+
+            // Open diff view in new tab
+            const diffUrl = `/pprof-diff/${baseFile}/${compareFile}/`;
+            window.open(diffUrl, '_blank');
         }
 
         function formatSize(bytes) {

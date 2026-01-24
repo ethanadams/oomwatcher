@@ -238,7 +238,7 @@ GET /api/dumps?search=Black Friday
 
 ---
 
-#### 6. Heap Dump Diff View ⭐ CRITICAL FEATURE
+#### 6. Heap Dump Diff View ✅ **COMPLETED** ⭐ CRITICAL FEATURE
 
 **Problem**: Hard to see what's growing between dumps from the same pod
 
@@ -269,7 +269,20 @@ go tool pprof -http=:0 -base=dump1.pb.gz dump2.pb.gz
 - Export diff as text report
 - Permalink to diff view
 
-**Effort**: 1 week
+**✅ IMPLEMENTED** (January 2026)
+
+**What We Built**:
+- ✅ **Multi-select UI** - Checkboxes on each dump row with "select all" support
+- ✅ **Smart comparison button** - Floating "Compare Selected (2)" button appears when exactly 2 dumps are selected
+- ✅ **Automatic ordering** - Compares older dump as base vs newer dump (chronologically correct)
+- ✅ **Backend diff support** - Extended pprof server to spawn diff instances using `go tool pprof -base`
+- ✅ **New endpoint** - `/pprof-diff/{base}/{compare}/` for diff visualization
+- ✅ **Interactive diff view** - Full pprof interface showing allocation deltas, growing functions, and flamegraphs
+- ✅ **Visual feedback** - Selected rows highlighted in blue
+- ✅ **User guidance** - Helpful instruction text above table
+- ✅ **Documentation** - Updated README with usage examples and API reference
+
+**Effort**: 4 hours actual (original estimate: 1 week)
 **Impact**: VERY HIGH - Core debugging workflow
 
 ---
@@ -624,9 +637,14 @@ type CostReport struct {
 
 4. **Annotations & tags** (1-2 days)
 5. **Bulk export** (4-6 hours)
-6. **Heap dump diff view** (1 week)
+6. ~~**Heap dump diff view** (1 week)~~ ✅ **COMPLETED**
 
 **Outcome**: Link dumps to incidents, fast data export, compare allocations
+
+**Progress**: 1 of 3 complete (33% done!)
+- ✅ Heap dump diff view with multi-select UI and interactive comparison
+- ⏳ Annotations & tags remaining
+- ⏳ Bulk export remaining
 
 ---
 
@@ -704,13 +722,16 @@ After implementing Phases 1-3, OOM Watcher will be:
 
 If you want maximum impact with minimal effort:
 
-**Weekend Project** (2-4 hours):
+**Already Complete** ✅:
 1. ~~Prometheus metrics (4 hours)~~ ✅ Done!
 2. ~~Retention policies (4 hours)~~ ✅ Done!
-3. Basic webhook alerts (2-4 hours) ← Only this remaining!
+3. ~~Heap dump diff view (4 hours)~~ ✅ Done!
+
+**Weekend Project** (2-4 hours):
+- Basic webhook alerts ← Highest impact remaining feature!
 
 **One Week Sprint**:
-- All of Phase 1 (Metrics + Retention + Full Webhooks)
+- Complete Phase 1 (add webhooks)
 - Annotations & tags
 - Bulk export
 

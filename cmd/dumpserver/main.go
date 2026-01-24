@@ -134,6 +134,7 @@ func main() {
 	http.HandleFunc("/api/cleanup/run", handleCleanupRun)
 	http.HandleFunc("/files/", handleDownload)
 	http.HandleFunc("/pprof/", pprofServer.ServeHTTP)
+	http.HandleFunc("/pprof-diff/", pprofServer.ServeDiffHTTP)
 	http.HandleFunc("/health", handleHealth)
 	http.Handle("/metrics", promhttp.Handler())
 

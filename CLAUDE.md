@@ -1059,6 +1059,171 @@ defer func() {
 - No persistent network listeners
 - Subprocess runs with server's permissions
 
+## Heap Dump Diff View Implementation
+
+### Overview
+
+The diff view allows users to compare two heap dumps to identify memory growth patterns and leak sources. This is implemented by extending the pprof server to support `go tool pprof -base` comparison mode.
+
+### Architecture
+
+```
+User → Web UI (select 2 dumps) → /pprof-diff/{base}/{compare}/ → pprof subprocess
+                                                                        ↓
+                                                      pprof -http=:0 -base={older} {newer}
+```
+
+### Frontend Implementation
+
+**Multi-select UI:**
+```javascript
+// Track selected dumps
+let selectedDumps = new Set();
+
+// Selection toggle
+function toggleDumpSelection(dumpId) {
+    if (selectedDumps.has(dumpId)) {
+        selectedDumps.delete(dumpId);
+    } else {
+        selectedDumps.add(dumpId);
+    }
+    updateCompareButton();
+    renderDumps(); // Re-render for highlighting
+}
+
+// Comparison logic
+function compareDumps() {
+    const [dumpId1, dumpId2] = Array.from(selectedDumps);
+
+    // Get dump objects
+    const dump1 = dumps.find(d => d.id === dumpId1);
+    const dump2 = dumps.find(d => d.id === dumpId2);
+
+    // Determine chronological order (older as base)
+    const date1 = new Date(dump1.captured_at);
+    const date2 = new Date(dump2.captured_at);
+
+    let baseFile, compareFile;
+    if (date1 < date2) {
+        baseFile = dump1.file_path;
+        compareFile = dump2.file_path;
+    } else {
+        baseFile = dump2.file_path;
+        compareFile = dump1.file_path;
+    }
+
+    // Open diff view
+    window.open(`/pprof-diff/${baseFile}/${compareFile}/`, '_blank');
+}
+```
+
+**UI Elements:**
+- Checkbox column on each table row
+- "Select all" checkbox in header
+- Floating "Compare Selected (2)" button (appears when exactly 2 selected)
+- Blue highlighting on selected rows
+- Helpful instruction text: "💡 Select 2 dumps to compare..."
+
+### Backend Implementation
+
+**New endpoint handler:**
+```go
+// cmd/dumpserver/main.go
+http.HandleFunc("/pprof-diff/", pprofServer.ServeDiffHTTP)
+```
+
+**Diff server logic:**
+```go
+// pkg/pprof/server.go
+func (s *Server) ServeDiffHTTP(w http.ResponseWriter, r *http.Request) {
+    // Extract filenames: /pprof-diff/{baseFilename}/{compareFilename}/...
+    path := strings.TrimPrefix(r.URL.Path, "/pprof-diff/")
+    parts := strings.SplitN(path, "/", 3)
+
+    baseFilename := filepath.Base(parts[0])
+    compareFilename := filepath.Base(parts[1])
+
+    // Verify both files exist
+    basePath := filepath.Join(s.dumpsDir, baseFilename)
+    comparePath := filepath.Join(s.dumpsDir, compareFilename)
+
+    // Get or create diff instance
+    inst, err := s.getOrCreateDiff(baseFilename, compareFilename, basePath, comparePath)
+
+    // Proxy request
+    inst.proxy.ServeHTTP(w, r)
+}
+
+func (s *Server) startPprofDiff(key, basePath, comparePath string) (*instance, error) {
+    port := s.nextPort
+    s.nextPort++
+
+    addr := fmt.Sprintf("127.0.0.1:%d", port)
+
+    // Spawn pprof with -base flag
+    cmd := exec.Command("go", "tool", "pprof",
+        "-http="+addr,
+        "-no_browser",
+        "-base="+basePath,  // Older dump
+        comparePath)         // Newer dump
+
+    cmd.Start()
+
+    // Wait for ready, create proxy, return instance
+    // ...
+}
+```
+
+**Instance tracking:**
+- Diff instances tracked with composite key: `"base_vs_compare"`
+- Same cleanup mechanism as single-dump instances
+- Idle timeout: 30 minutes
+
+### How It Works
+
+1. **User selects 2 dumps** - Checkboxes track selection in `Set`
+2. **Chronological ordering** - Frontend determines which dump is older
+3. **URL construction** - `/pprof-diff/{older-file}/{newer-file}/`
+4. **Subprocess spawn** - Backend spawns: `go tool pprof -base={older} {newer}`
+5. **Interactive view** - User sees allocation deltas in pprof UI
+
+### Diff View Features
+
+**What pprof shows with -base flag:**
+- **Positive values (red)**: Allocations that increased
+- **Negative values (green)**: Allocations that decreased
+- **Flamegraph**: Focused on growth areas
+- **Top view**: Functions ranked by delta
+- **Call graph**: Shows growing allocation paths
+
+**Use cases:**
+- Compare first vs. last dump in a sequence (leak detection)
+- Compare before vs. after restart (identify pre-OOM state)
+- Compare same pod across different time periods
+- Track down which functions are growing monotonically
+
+### Design Decisions
+
+**Why chronological ordering:**
+- Older dump as base is more intuitive for leak analysis
+- Shows "what grew FROM this state TO that state"
+- User doesn't have to think about ordering
+
+**Why use filenames in URL:**
+- Simple, stateless URL structure
+- Easy to bookmark and share
+- Files already have unique UUIDs
+
+**Why separate endpoint:**
+- `/pprof/{file}/` for single dump
+- `/pprof-diff/{base}/{compare}/` for comparison
+- Clear separation of concerns
+- Different subprocess management
+
+**Alternative considered:**
+- Query parameter: `/pprof/{file}/?base={other-file}`
+- Rejected: Less clear, harder to parse, awkward URL structure
+
 ### Alternative Options Considered
 
 **Option 1: Client-side analysis** (not chosen)

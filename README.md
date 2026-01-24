@@ -63,6 +63,7 @@ This ensures you capture sufficient data during critical memory spikes while avo
 - **Centralized Storage**: All dumps stored in one place with SQLite metadata and PVC storage
 - **Web UI**: Browse, filter, search, and group dumps by namespace, deployment, or pod
 - **Interactive pprof**: View dumps directly in browser with flamegraphs and call graphs
+- **Heap Dump Diff View**: Select any 2 dumps to compare and identify memory growth patterns (shows allocation deltas, growing functions, and leak sources)
 - **Prometheus Metrics**: Full observability integration with `/metrics` endpoint for monitoring and alerting
 - **Auto-Pruner**: Configurable background pruning with retention policies (count/age/size/hybrid strategies)
 - **Cleanup Automation**: Automatic removal of dumps for deleted pods
@@ -282,6 +283,13 @@ Create dashboards to visualize:
 
 **In the browser:** Click "View" on any dump in the web UI to open the interactive pprof visualization with flamegraph, call graph, and top views.
 
+**Comparing dumps:** Select any 2 dumps using the checkboxes, then click "Compare Selected (2)" to see allocation deltas:
+- Growing functions highlighted in red
+- Shrinking functions in green
+- Top allocations ranked by delta
+- Flamegraph showing memory growth areas
+- Identify leak sources by comparing dumps over time
+
 **Locally:** Download a dump and analyze with go tool pprof:
 
 ```bash
@@ -290,6 +298,9 @@ go tool pprof heap-default-mypod-20240115-120000-85pct.pb.gz
 
 # Web UI
 go tool pprof -http=:8081 heap-default-mypod-20240115-120000-85pct.pb.gz
+
+# Compare two dumps
+go tool pprof -http=:8081 -base=dump1.pb.gz dump2.pb.gz
 ```
 
 ## Pre-built Images
@@ -324,6 +335,7 @@ Supports both cgroup v1 and v2. The sidecar mounts the host's cgroup filesystem 
 | GET | `/api/stats?hours=N` | Get statistics and memory timeline |
 | GET | `/files/<id>` | Download dump by ID |
 | GET | `/pprof/<id>/` | Interactive pprof web UI |
+| GET | `/pprof-diff/<base-file>/<compare-file>/` | Compare two dumps (diff view) |
 | **Manual Operations** | | |
 | POST/DELETE | `/api/prune?confirm=true&keep=N&pod_name=X&prune_current=true` | Manual prune (retention-based) |
 | POST/DELETE | `/api/flush?confirm=true` | Delete all dumps and clear database |
