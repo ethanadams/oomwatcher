@@ -86,6 +86,21 @@ dumpserver:
     #    hosts:
     #      - heap-dumps.local
 
+  # -- Prometheus metrics configuration
+  metrics:
+    # -- Enable Prometheus metrics scraping annotations
+    enabled: true
+
+    # -- Create a ServiceMonitor resource (requires prometheus-operator)
+    serviceMonitor:
+      enabled: false
+      # -- Scrape interval
+      interval: 30s
+      # -- Scrape timeout
+      scrapeTimeout: 10s
+      # -- Additional labels for ServiceMonitor
+      additionalLabels: {}
+
 # -- Persistent Volume Claim configuration (for dumpserver storage)
 persistence:
   enabled: true

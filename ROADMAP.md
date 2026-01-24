@@ -12,6 +12,7 @@ OOM Watcher already has a solid foundation with unique value propositions:
 - ✂️ **Smart Pruning** - Keeps N dumps before each restart boundary
 - ⚙️ **Automatic Retention Policies** - Background pruning with multiple strategies (count/age/size/hybrid)
 - 🧹 **Nonexistent Pod Cleanup** - Automatic removal of dumps for deleted pods with age safety checks
+- 📊 **Prometheus Metrics** - Full observability integration with 10+ metrics for monitoring and alerting
 - 🚀 **Low Overhead** - 32Mi memory, 10m CPU is negligible
 - 🐳 **Kubernetes-native** - Works seamlessly with cgroup v1/v2
 
@@ -19,31 +20,44 @@ OOM Watcher already has a solid foundation with unique value propositions:
 
 ### IMMEDIATE WINS (1-2 days each)
 
-#### 1. Prometheus Metrics Export ⭐ HIGHEST IMPACT
+#### 1. Prometheus Metrics Export ✅ **COMPLETED** ⭐ HIGHEST IMPACT
 
 **Problem**: No observability integration - teams can't alert or dashboard on memory trends
 
 **Why Awesome**: Instant integration with existing monitoring stacks (Prometheus, Grafana, Datadog, etc.)
 
-**Implementation**:
-```go
-// Add /metrics endpoint in dumpserver
-- oom_watcher_dumps_total{namespace, deployment} (counter)
-- oom_watcher_dumps_by_namespace{namespace} (gauge)
-- oom_watcher_memory_percent{namespace, pod} (gauge)
-- oom_watcher_avg_memory_percent (gauge)
-- oom_watcher_time_since_last_dump_seconds{namespace, pod} (gauge)
-- oom_watcher_storage_bytes (gauge)
-- oom_watcher_pod_restarts_total{namespace, pod} (counter)
+**✅ IMPLEMENTED** (January 2026)
+
+**What We Built**:
+- ✅ `/metrics` endpoint with full Prometheus integration
+- ✅ **Dump tracking metrics**: `dumps_total`, `dumps_by_namespace`, `memory_percent`, `avg_memory_percent`, `time_since_last_dump_seconds`
+- ✅ **Storage metrics**: `storage_bytes`
+- ✅ **Pod restart tracking**: `pod_restarts_total`
+- ✅ **Pruning metrics**: `prune_operations_total`, `pruned_dumps_total`, `pruned_bytes_total`
+- ✅ **Cleanup metrics**: `cleanup_operations_total`
+- ✅ **Automatic collection**: Background collector updates metrics every 30 seconds
+- ✅ **Real-time updates**: Metrics updated on dump upload, prune, and cleanup operations
+- ✅ **Label support**: All metrics include namespace, pod, and deployment labels for filtering
+- ✅ **Documentation**: README includes Prometheus config, ServiceMonitor example, and alert rules
+
+**Example Metrics Output**:
+```prometheus
+# Dump tracking
+oom_watcher_dumps_total{namespace="production",deployment="api-server"} 142
+oom_watcher_memory_percent{namespace="production",pod="api-server-abc123"} 92.5
+
+# Storage
+oom_watcher_storage_bytes 10485760000
+
+# Pod restarts
+oom_watcher_pod_restarts_total{namespace="production",pod="api-server-abc123"} 3
+
+# Pruning effectiveness
+oom_watcher_pruned_dumps_total 457
+oom_watcher_pruned_bytes_total 156749441
 ```
 
-**Grafana Dashboard Examples**:
-- Memory usage heatmap across all pods
-- OOM events timeline
-- Storage usage trends
-- Dumps per namespace/deployment
-
-**Effort**: 4 hours
+**Effort**: 4 hours actual
 **Impact**: VERY HIGH - Makes OOM Watcher a first-class observability citizen
 
 ---
@@ -591,13 +605,16 @@ type CostReport struct {
 
 **Goal**: Make OOM Watcher production-grade for enterprise adoption
 
-1. **Prometheus metrics** (4 hours) ← START HERE
+1. ~~**Prometheus metrics** (4 hours)~~ ✅ **COMPLETED**
 2. ~~**Retention policies** (4-6 hours)~~ ✅ **COMPLETED**
-3. **Webhook alerting** (2-3 days)
+3. **Webhook alerting** (2-3 days) ← START HERE
 
 **Outcome**: Integrates with existing observability stack, proactive alerting, automated storage management
 
-**Progress**: 1 of 3 complete (Retention policies implemented with multiple strategies, Web UI, and API)
+**Progress**: 2 of 3 complete (67% done!)
+- ✅ Prometheus metrics with full observability integration
+- ✅ Retention policies with multiple strategies, Web UI, and API
+- ⏳ Webhook alerting remaining
 
 ---
 
@@ -687,10 +704,10 @@ After implementing Phases 1-3, OOM Watcher will be:
 
 If you want maximum impact with minimal effort:
 
-**Weekend Project** (6-8 hours):
-1. Prometheus metrics (4 hours)
+**Weekend Project** (2-4 hours):
+1. ~~Prometheus metrics (4 hours)~~ ✅ Done!
 2. ~~Retention policies (4 hours)~~ ✅ Done!
-3. Basic webhook alerts (2-4 hours)
+3. Basic webhook alerts (2-4 hours) ← Only this remaining!
 
 **One Week Sprint**:
 - All of Phase 1 (Metrics + Retention + Full Webhooks)

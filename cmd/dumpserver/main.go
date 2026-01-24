@@ -17,11 +17,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethan/oomwatcher/pkg/metrics"
 	"github.com/ethan/oomwatcher/pkg/pprof"
 	"github.com/ethan/oomwatcher/pkg/pruner"
 	"github.com/ethan/oomwatcher/pkg/storage"
 	"github.com/ethan/oomwatcher/pkg/util"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -46,14 +48,15 @@ type FileInfo struct {
 }
 
 var (
-	dataDir      = util.GetEnvOrDefault("DATA_DIR", "/data")
-	dumpsDir     = filepath.Join(dataDir, "dumps")
-	dbDir        = filepath.Join(dataDir, "db")
-	port         = util.GetEnvOrDefault("PORT", "8080")
-	db           *storage.DB
-	k8sClient    *kubernetes.Clientset
-	autoPruner   *pruner.AutoPruner
-	podCleaner   *pruner.NonexistentPodCleaner
+	dataDir          = util.GetEnvOrDefault("DATA_DIR", "/data")
+	dumpsDir         = filepath.Join(dataDir, "dumps")
+	dbDir            = filepath.Join(dataDir, "db")
+	port             = util.GetEnvOrDefault("PORT", "8080")
+	db               *storage.DB
+	k8sClient        *kubernetes.Clientset
+	autoPruner       *pruner.AutoPruner
+	podCleaner       *pruner.NonexistentPodCleaner
+	metricsCollector *metrics.Collector
 )
 
 func main() {
@@ -111,6 +114,11 @@ func main() {
 		fmt.Println("Nonexistent pod cleaner initialized")
 	}
 
+	// Initialize metrics collector (collect every 30 seconds)
+	metricsCollector = metrics.NewCollector(db, 30*time.Second)
+	metricsCollector.Start()
+	fmt.Println("Prometheus metrics collector initialized")
+
 	// Create pprof server for interactive profile viewing
 	pprofServer := pprof.NewServer(dumpsDir)
 
@@ -127,6 +135,7 @@ func main() {
 	http.HandleFunc("/files/", handleDownload)
 	http.HandleFunc("/pprof/", pprofServer.ServeHTTP)
 	http.HandleFunc("/health", handleHealth)
+	http.Handle("/metrics", promhttp.Handler())
 
 	// Setup graceful shutdown
 	server := &http.Server{Addr: ":" + port}
@@ -138,6 +147,11 @@ func main() {
 	go func() {
 		<-sigChan
 		fmt.Println("\nShutting down gracefully...")
+
+		// Stop metrics collector
+		if metricsCollector != nil {
+			metricsCollector.Stop()
+		}
 
 		// Stop auto-pruner
 		if autoPruner != nil {
@@ -737,6 +751,9 @@ func handleUploadWithMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Record metrics
+	metrics.RecordDump(metadata.Namespace, deploymentName, metadata.PodName, metadata.MemoryPercent, restartCount)
+
 	fmt.Printf("Received heap dump: %s (%d bytes) [id=%s]\n", filename, written, id)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -810,6 +827,9 @@ func handleUploadLegacy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("failed to save metadata: %v", err), http.StatusInternalServerError)
 		return
 	}
+
+	// Record metrics
+	metrics.RecordDump(metadata.Namespace, dump.DeploymentName, metadata.PodName, metadata.MemoryPercent, restartCount)
 
 	fmt.Printf("Received heap dump: %s (%d bytes) [id=%s]\n", filename, written, id)
 

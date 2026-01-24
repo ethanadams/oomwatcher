@@ -33,6 +33,7 @@ A Kubernetes sidecar that monitors memory usage and captures Go heap dumps befor
 - **Centralized Storage**: All dumps stored in one place with SQLite metadata and PVC storage
 - **Web UI**: Browse, filter, search, and group dumps by namespace, deployment, or pod
 - **Interactive pprof**: View dumps directly in browser with flamegraphs and call graphs
+- **Prometheus Metrics**: Full observability integration with `/metrics` endpoint for monitoring and alerting
 - **Auto-Pruner**: Configurable background pruning with retention policies (count/age/size/hybrid strategies)
 - **Cleanup Automation**: Automatic removal of dumps for deleted pods
 - **Data Management**: Manual prune, auto-pruner config, cleanup config, and flush via Web UI or API
@@ -136,6 +137,113 @@ See `deploy/example-with-sidecar.yaml` for a complete example.
 |----------|---------|-------------|
 | `DATA_DIR` | `/data` | Base storage directory (contains `/data/dumps` for heap files and `/data/db` for SQLite database) |
 | `PORT` | `8080` | HTTP server port |
+
+## Prometheus Metrics
+
+OOM Watcher exposes Prometheus metrics at the `/metrics` endpoint for monitoring and alerting.
+
+### Available Metrics
+
+**Dump Tracking:**
+- `oom_watcher_dumps_total{namespace, deployment}` - Total number of heap dumps captured (counter)
+- `oom_watcher_dumps_by_namespace{namespace}` - Current number of dumps per namespace (gauge)
+- `oom_watcher_memory_percent{namespace, pod}` - Memory percentage when dump was captured (gauge)
+- `oom_watcher_avg_memory_percent` - Average memory percentage across all dumps (gauge)
+- `oom_watcher_time_since_last_dump_seconds{namespace, pod}` - Seconds since last dump (gauge)
+
+**Storage:**
+- `oom_watcher_storage_bytes` - Total storage used by heap dumps (gauge)
+
+**Pod Restarts:**
+- `oom_watcher_pod_restarts_total{namespace, pod}` - Total pod restarts observed (counter)
+
+**Pruning:**
+- `oom_watcher_prune_operations_total` - Total prune operations executed (counter)
+- `oom_watcher_pruned_dumps_total` - Total dumps deleted by pruning (counter)
+- `oom_watcher_pruned_bytes_total` - Total bytes freed by pruning (counter)
+
+**Cleanup:**
+- `oom_watcher_cleanup_operations_total` - Total cleanup operations executed (counter)
+
+### Prometheus Configuration
+
+**Using Helm (Automatic):**
+
+The Helm chart automatically adds Prometheus scrape annotations to the dumpserver service. Prometheus will discover and scrape the metrics endpoint automatically.
+
+To enable ServiceMonitor (for Prometheus Operator):
+
+```yaml
+# values.yaml
+dumpserver:
+  metrics:
+    enabled: true
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+      scrapeTimeout: 10s
+```
+
+**Manual Configuration:**
+
+Add OOM Watcher to your Prometheus scrape config:
+
+```yaml
+scrape_configs:
+  - job_name: 'oomwatcher'
+    static_configs:
+      - targets: ['oomwatcher-dumpserver:80']
+```
+
+Or create a ServiceMonitor manually:
+
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: oomwatcher
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oomwatcher
+      app.kubernetes.io/component: dumpserver
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+```
+
+### Example Alerts
+
+```yaml
+groups:
+  - name: oomwatcher
+    rules:
+      - alert: HighMemoryUsage
+        expr: oom_watcher_memory_percent > 90
+        for: 5m
+        annotations:
+          summary: "Pod {{ $labels.pod }} in {{ $labels.namespace }} is using {{ $value }}% memory"
+
+      - alert: FrequentOOMs
+        expr: rate(oom_watcher_pod_restarts_total[1h]) > 3
+        annotations:
+          summary: "Pod {{ $labels.pod }} has restarted {{ $value }} times in the last hour"
+
+      - alert: StorageGrowth
+        expr: rate(oom_watcher_storage_bytes[24h]) > 10737418240  # 10GB/day
+        annotations:
+          summary: "OOM Watcher storage growing at {{ $value | humanize }}B/day"
+```
+
+### Grafana Dashboard
+
+Create dashboards to visualize:
+- Memory usage trends across pods
+- OOM events timeline
+- Storage usage and growth rate
+- Dumps per namespace/deployment
+- Prune operation effectiveness
 
 ## Analyzing Heap Dumps
 

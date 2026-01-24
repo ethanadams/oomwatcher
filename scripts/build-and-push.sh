@@ -42,23 +42,6 @@ docker buildx build \
     --push \
     .
 
-# Also tag as latest if a version tag was provided
-if [[ "${TAG}" != "latest" ]]; then
-    echo "==> Tagging as latest..."
-    docker buildx build \
-        --platform "${PLATFORMS}" \
-        --tag "${REGISTRY}/oomwatcher:latest" \
-        --file Dockerfile \
-        --push \
-        .
-    docker buildx build \
-        --platform "${PLATFORMS}" \
-        --tag "${REGISTRY}/dumpserver:latest" \
-        --file Dockerfile.dumpserver \
-        --push \
-        .
-fi
-
 echo ""
 echo "Done! Multi-arch images pushed:"
 echo "  ${REGISTRY}/oomwatcher:${TAG}"

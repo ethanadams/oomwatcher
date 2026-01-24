@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethan/oomwatcher/pkg/metrics"
 	"github.com/ethan/oomwatcher/pkg/storage"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -157,6 +158,10 @@ func (c *NonexistentPodCleaner) executeCleanup() error {
 		if updateErr := c.db.UpdateCleanupStatus(deletedCount, deletedBytes, lastError); updateErr != nil {
 			log.Printf("Failed to update cleanup status: %v", updateErr)
 		}
+		// Record metrics
+		if deletedCount > 0 {
+			metrics.RecordCleanup(deletedCount, deletedBytes)
+		}
 	}
 
 	duration := time.Since(startTime)
@@ -197,6 +202,10 @@ func (c *NonexistentPodCleaner) RunNow(ctx context.Context, dryRun bool) (int, i
 	if !dryRun {
 		if updateErr := c.db.UpdateCleanupStatus(deletedCount, deletedBytes, lastError); updateErr != nil {
 			log.Printf("Failed to update cleanup status: %v", updateErr)
+		}
+		// Record metrics
+		if deletedCount > 0 {
+			metrics.RecordCleanup(deletedCount, deletedBytes)
 		}
 	}
 

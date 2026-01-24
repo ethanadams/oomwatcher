@@ -5,6 +5,12 @@ metadata:
   name: {{ include "oomwatcher.fullname" . }}-dumpserver
   labels:
     {{- include "oomwatcher.dumpserver.labels" . | nindent 4 }}
+  {{- if .Values.dumpserver.metrics.enabled }}
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "{{ .Values.dumpserver.service.targetPort }}"
+    prometheus.io/path: "/metrics"
+  {{- end }}
 spec:
   type: {{ .Values.dumpserver.service.type }}
   ports:

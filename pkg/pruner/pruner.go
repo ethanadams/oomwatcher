@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethan/oomwatcher/pkg/metrics"
 	"github.com/ethan/oomwatcher/pkg/storage"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -146,6 +147,10 @@ func (p *AutoPruner) RunNow(ctx context.Context, dryRun bool) (int, int64, error
 		if updateErr := p.db.UpdatePruneStatus(deletedCount, deletedBytes, lastError); updateErr != nil {
 			log.Printf("Failed to update prune status: %v", updateErr)
 		}
+		// Record metrics
+		if deletedCount > 0 {
+			metrics.RecordPrune(deletedCount, deletedBytes)
+		}
 	}
 
 	// Restore original dry_run setting
@@ -220,6 +225,11 @@ func (p *AutoPruner) executePrune() error {
 	// Update status
 	if updateErr := p.db.UpdatePruneStatus(deletedCount, deletedBytes, lastError); updateErr != nil {
 		log.Printf("Failed to update prune status: %v", updateErr)
+	}
+
+	// Record metrics (only for non-dry-run)
+	if !config.DryRun && deletedCount > 0 {
+		metrics.RecordPrune(deletedCount, deletedBytes)
 	}
 
 	duration := time.Since(startTime)

@@ -1,0 +1,20 @@
+{{- if and .Values.dumpserver.enabled .Values.dumpserver.metrics.enabled .Values.dumpserver.metrics.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "oomwatcher.fullname" . }}-dumpserver
+  labels:
+    {{- include "oomwatcher.dumpserver.labels" . | nindent 4 }}
+    {{- with .Values.dumpserver.metrics.serviceMonitor.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "oomwatcher.dumpserver.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.dumpserver.metrics.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.dumpserver.metrics.serviceMonitor.scrapeTimeout }}
+{{- end }}

@@ -12,9 +12,16 @@ spec:
       {{- include "oomwatcher.dumpserver.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with .Values.dumpserver.podAnnotations }}
+      {{- if or .Values.dumpserver.metrics.enabled .Values.dumpserver.podAnnotations }}
       annotations:
+        {{- if .Values.dumpserver.metrics.enabled }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.dumpserver.service.targetPort | quote }}
+        prometheus.io/path: "/metrics"
+        {{- end }}
+        {{- with .Values.dumpserver.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       labels:
         {{- include "oomwatcher.dumpserver.selectorLabels" . | nindent 8 }}
