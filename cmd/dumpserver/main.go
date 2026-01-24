@@ -656,20 +656,22 @@ func handleUploadWithMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var metadata struct {
-		Namespace       string  `json:"namespace"`
-		PodName         string  `json:"pod_name"`
-		DeploymentName  string  `json:"deployment_name"`
-		ContainerName   string  `json:"container_name"`
-		NodeName        string  `json:"node_name"`
-		RestartCount    *int    `json:"restart_count"`
-		MemoryPercent   float64 `json:"memory_percent"`
-		MemoryUsageBytes *int64  `json:"memory_usage_bytes"`
-		MemoryLimitBytes *int64  `json:"memory_limit_bytes"`
-		K8sLabels       string  `json:"k8s_labels"`
-		Annotations     string  `json:"annotations"`
-		GitCommit       string  `json:"git_commit"`
-		GitBranch       string  `json:"git_branch"`
-		AppVersion      string  `json:"app_version"`
+		Namespace       string   `json:"namespace"`
+		PodName         string   `json:"pod_name"`
+		DeploymentName  string   `json:"deployment_name"`
+		ContainerName   string   `json:"container_name"`
+		NodeName        string   `json:"node_name"`
+		RestartCount    *int     `json:"restart_count"`
+		MemoryPercent   float64  `json:"memory_percent"`
+		MemoryUsageBytes *int64   `json:"memory_usage_bytes"`
+		MemoryLimitBytes *int64   `json:"memory_limit_bytes"`
+		RapidGrowth     bool     `json:"rapid_growth"`
+		GrowthRate      *float64 `json:"growth_rate"`
+		K8sLabels       string   `json:"k8s_labels"`
+		Annotations     string   `json:"annotations"`
+		GitCommit       string   `json:"git_commit"`
+		GitBranch       string   `json:"git_branch"`
+		AppVersion      string   `json:"app_version"`
 	}
 
 	if err := json.Unmarshal([]byte(metadataStr), &metadata); err != nil {
@@ -734,6 +736,8 @@ func handleUploadWithMetadata(w http.ResponseWriter, r *http.Request) {
 		MemoryPercent:    metadata.MemoryPercent,
 		MemoryUsageBytes: metadata.MemoryUsageBytes,
 		MemoryLimitBytes: metadata.MemoryLimitBytes,
+		RapidGrowth:      metadata.RapidGrowth,
+		GrowthRate:       metadata.GrowthRate,
 		FileSize:         written,
 		FilePath:         id + ".pb.gz",
 		CapturedAt:       time.Now().UTC(),
@@ -807,6 +811,15 @@ func handleUploadLegacy(w http.ResponseWriter, r *http.Request) {
 	// Query restart count from Kubernetes API
 	restartCount := getRestartCount(metadata.Namespace, metadata.PodName)
 
+	// Parse rapid growth headers
+	rapidGrowth := r.Header.Get("X-Rapid-Growth") == "true"
+	var growthRate *float64
+	if rapidGrowthStr := r.Header.Get("X-Growth-Rate"); rapidGrowthStr != "" {
+		if rate, err := strconv.ParseFloat(rapidGrowthStr, 64); err == nil {
+			growthRate = &rate
+		}
+	}
+
 	// Create dump record
 	dump := &storage.Dump{
 		ID:             id,
@@ -816,6 +829,8 @@ func handleUploadLegacy(w http.ResponseWriter, r *http.Request) {
 		DeploymentName: storage.ExtractDeploymentName(metadata.PodName),
 		RestartCount:   restartCount,
 		MemoryPercent:  metadata.MemoryPercent,
+		RapidGrowth:    rapidGrowth,
+		GrowthRate:     growthRate,
 		FileSize:       written,
 		FilePath:       id + ".pb.gz",
 		CapturedAt:     metadata.CapturedAt,

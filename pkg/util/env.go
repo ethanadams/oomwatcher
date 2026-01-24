@@ -34,3 +34,13 @@ func GetEnvDurationOrDefault(key string, defaultValue time.Duration) time.Durati
 	}
 	return defaultValue
 }
+
+// GetEnvBoolOrDefault returns a bool from an environment variable or a default value
+func GetEnvBoolOrDefault(key string, defaultValue bool) bool {
+	if value := os.Getenv(key); value != "" {
+		if b, err := strconv.ParseBool(value); err == nil {
+			return b
+		}
+	}
+	return defaultValue
+}

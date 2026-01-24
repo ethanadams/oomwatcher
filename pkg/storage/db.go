@@ -305,6 +305,45 @@ func (db *DB) runMigrations() error {
 				return nil
 			},
 		},
+		{
+			version: "005_add_rapid_growth",
+			up: func(tx *sql.Tx) error {
+				// Check if rapid_growth column already exists
+				var count int
+				err := tx.QueryRow(`
+					SELECT COUNT(*)
+					FROM pragma_table_info('dumps')
+					WHERE name='rapid_growth'
+				`).Scan(&count)
+				if err != nil {
+					return err
+				}
+
+				if count == 0 {
+					if _, err := tx.Exec(`ALTER TABLE dumps ADD COLUMN rapid_growth BOOLEAN NOT NULL DEFAULT 0`); err != nil {
+						return err
+					}
+				}
+
+				// Check if growth_rate column already exists
+				err = tx.QueryRow(`
+					SELECT COUNT(*)
+					FROM pragma_table_info('dumps')
+					WHERE name='growth_rate'
+				`).Scan(&count)
+				if err != nil {
+					return err
+				}
+
+				if count == 0 {
+					if _, err := tx.Exec(`ALTER TABLE dumps ADD COLUMN growth_rate REAL`); err != nil {
+						return err
+					}
+				}
+
+				return nil
+			},
+		},
 	}
 
 	for _, m := range migrations {

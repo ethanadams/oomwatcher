@@ -26,9 +26,39 @@ A Kubernetes sidecar that monitors memory usage and captures Go heap dumps befor
 3. The heap dump is pushed to the centralized **Dump Server** via HTTP
 4. Access dumps through the Dump Server's web UI
 
+### Rapid Growth Detection
+
+OOM Watcher includes intelligent adaptive dumping for rapid memory growth scenarios (enabled by default):
+
+**Normal Mode:**
+- Check memory every 5 seconds (configurable via `POLL_INTERVAL`)
+- Capture dump when memory ≥ 90% (configurable via `MEMORY_THRESHOLD`)
+- Wait 60 seconds between dumps (configurable via `COOLDOWN_PERIOD`)
+
+**Rapid Growth Mode (automatic):**
+- Triggered when memory is above threshold AND growing ≥ 5% per second (configurable via `RAPID_GROWTH_THRESHOLD`)
+- Reduces cooldown to 10 seconds (configurable via `RAPID_DUMP_INTERVAL`)
+- Captures more frequent dumps to track rapidly escalating memory issues
+- Automatically returns to normal mode when growth subsides
+
+**Example scenario:**
+```
+Time  Memory  Growth    Action
+0s    85%     -         Normal monitoring
+5s    92%     +1.4%/s   First dump captured (threshold exceeded)
+10s   93%     +0.2%/s   Cooldown active (normal: 60s)
+15s   98%     +6.0%/s   🚨 Rapid growth detected! Enters rapid mode
+20s   99%     +0.2%/s   Second dump captured (rapid: 10s cooldown)
+25s   99.5%   +0.1%/s   Growth subsided, back to normal mode
+30s   OOM KILL          Multiple dumps captured for analysis
+```
+
+This ensures you capture sufficient data during critical memory spikes while avoiding dump spam during stable periods.
+
 ## Features
 
 - **Automatic Heap Dumps**: Captures Go heap profiles when memory usage exceeds threshold
+- **Rapid Growth Detection**: Automatically increases dump frequency when memory spikes rapidly (enabled by default)
 - **Pod Restart Tracking**: Automatically tracks pod restart counts to identify the last dump before an OOM kill
 - **Centralized Storage**: All dumps stored in one place with SQLite metadata and PVC storage
 - **Web UI**: Browse, filter, search, and group dumps by namespace, deployment, or pod
@@ -126,7 +156,10 @@ See `deploy/example-with-sidecar.yaml` for a complete example.
 | `DUMP_SERVER_URL` | `http://oomwatcher-dumpserver` | Dump server URL |
 | `MEMORY_THRESHOLD` | `90` | Memory % to trigger dump |
 | `POLL_INTERVAL` | `5s` | Memory check interval |
-| `COOLDOWN_PERIOD` | `60s` | Min time between dumps |
+| `COOLDOWN_PERIOD` | `60s` | Min time between dumps (normal) |
+| `RAPID_GROWTH_ENABLED` | `true` | Enable adaptive dumping for rapid memory growth |
+| `RAPID_GROWTH_THRESHOLD` | `5.0` | Growth rate (%/second) that triggers rapid mode |
+| `RAPID_DUMP_INTERVAL` | `10s` | Min time between dumps during rapid growth |
 | `POD_NAME` | `unknown` | Pod name (use fieldRef) |
 | `POD_UID` | | Pod UID for cgroup lookup (use fieldRef) |
 | `NAMESPACE` | `default` | Namespace (use fieldRef) |

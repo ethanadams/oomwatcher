@@ -12,16 +12,16 @@ func (db *DB) CreateDump(dump *Dump) error {
 	query := `
 		INSERT INTO dumps (
 			id, filename, namespace, pod_name, deployment_name, container_name, node_name, restart_count,
-			memory_percent, memory_usage_bytes, memory_limit_bytes, file_size, file_path,
+			memory_percent, memory_usage_bytes, memory_limit_bytes, rapid_growth, growth_rate, file_size, file_path,
 			captured_at, uploaded_at, k8s_labels, annotations, git_commit, git_branch, app_version,
 			total_alloc_bytes, heap_objects_count, top_allocator
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	_, err := db.conn.Exec(query,
 		dump.ID, dump.Filename, dump.Namespace, dump.PodName, dump.DeploymentName,
 		dump.ContainerName, dump.NodeName, dump.RestartCount, dump.MemoryPercent, dump.MemoryUsageBytes,
-		dump.MemoryLimitBytes, dump.FileSize, dump.FilePath, dump.CapturedAt, dump.UploadedAt,
+		dump.MemoryLimitBytes, dump.RapidGrowth, dump.GrowthRate, dump.FileSize, dump.FilePath, dump.CapturedAt, dump.UploadedAt,
 		dump.K8sLabels, dump.Annotations, dump.GitCommit, dump.GitBranch, dump.AppVersion,
 		dump.TotalAllocBytes, dump.HeapObjectsCount, dump.TopAllocator,
 	)
@@ -37,7 +37,7 @@ func (db *DB) CreateDump(dump *Dump) error {
 func (db *DB) GetDump(id string) (*Dump, error) {
 	query := `
 		SELECT id, filename, namespace, pod_name, deployment_name, container_name, node_name, restart_count,
-			   memory_percent, memory_usage_bytes, memory_limit_bytes, file_size, file_path,
+			   memory_percent, memory_usage_bytes, memory_limit_bytes, rapid_growth, growth_rate, file_size, file_path,
 			   captured_at, uploaded_at, k8s_labels, annotations, git_commit, git_branch, app_version,
 			   total_alloc_bytes, heap_objects_count, top_allocator
 		FROM dumps
@@ -48,7 +48,7 @@ func (db *DB) GetDump(id string) (*Dump, error) {
 	err := db.conn.QueryRow(query, id).Scan(
 		&dump.ID, &dump.Filename, &dump.Namespace, &dump.PodName, &dump.DeploymentName,
 		&dump.ContainerName, &dump.NodeName, &dump.RestartCount, &dump.MemoryPercent, &dump.MemoryUsageBytes,
-		&dump.MemoryLimitBytes, &dump.FileSize, &dump.FilePath, &dump.CapturedAt, &dump.UploadedAt,
+		&dump.MemoryLimitBytes, &dump.RapidGrowth, &dump.GrowthRate, &dump.FileSize, &dump.FilePath, &dump.CapturedAt, &dump.UploadedAt,
 		&dump.K8sLabels, &dump.Annotations, &dump.GitCommit, &dump.GitBranch, &dump.AppVersion,
 		&dump.TotalAllocBytes, &dump.HeapObjectsCount, &dump.TopAllocator,
 	)
@@ -67,7 +67,7 @@ func (db *DB) GetDump(id string) (*Dump, error) {
 func (db *DB) GetDumpByFilename(filename string) (*Dump, error) {
 	query := `
 		SELECT id, filename, namespace, pod_name, deployment_name, container_name, node_name, restart_count,
-			   memory_percent, memory_usage_bytes, memory_limit_bytes, file_size, file_path,
+			   memory_percent, memory_usage_bytes, memory_limit_bytes, rapid_growth, growth_rate, file_size, file_path,
 			   captured_at, uploaded_at, k8s_labels, annotations, git_commit, git_branch, app_version,
 			   total_alloc_bytes, heap_objects_count, top_allocator
 		FROM dumps
@@ -78,7 +78,7 @@ func (db *DB) GetDumpByFilename(filename string) (*Dump, error) {
 	err := db.conn.QueryRow(query, filename).Scan(
 		&dump.ID, &dump.Filename, &dump.Namespace, &dump.PodName, &dump.DeploymentName,
 		&dump.ContainerName, &dump.NodeName, &dump.RestartCount, &dump.MemoryPercent, &dump.MemoryUsageBytes,
-		&dump.MemoryLimitBytes, &dump.FileSize, &dump.FilePath, &dump.CapturedAt, &dump.UploadedAt,
+		&dump.MemoryLimitBytes, &dump.RapidGrowth, &dump.GrowthRate, &dump.FileSize, &dump.FilePath, &dump.CapturedAt, &dump.UploadedAt,
 		&dump.K8sLabels, &dump.Annotations, &dump.GitCommit, &dump.GitBranch, &dump.AppVersion,
 		&dump.TotalAllocBytes, &dump.HeapObjectsCount, &dump.TopAllocator,
 	)
@@ -97,7 +97,7 @@ func (db *DB) GetDumpByFilename(filename string) (*Dump, error) {
 func (db *DB) ListDumps(filter *DumpFilter) ([]Dump, error) {
 	query := `
 		SELECT id, filename, namespace, pod_name, deployment_name, container_name, node_name, restart_count,
-			   memory_percent, memory_usage_bytes, memory_limit_bytes, file_size, file_path,
+			   memory_percent, memory_usage_bytes, memory_limit_bytes, rapid_growth, growth_rate, file_size, file_path,
 			   captured_at, uploaded_at, k8s_labels, annotations, git_commit, git_branch, app_version,
 			   total_alloc_bytes, heap_objects_count, top_allocator
 		FROM dumps
@@ -170,7 +170,7 @@ func (db *DB) ListDumps(filter *DumpFilter) ([]Dump, error) {
 		err := rows.Scan(
 			&dump.ID, &dump.Filename, &dump.Namespace, &dump.PodName, &dump.DeploymentName,
 			&dump.ContainerName, &dump.NodeName, &dump.RestartCount, &dump.MemoryPercent, &dump.MemoryUsageBytes,
-			&dump.MemoryLimitBytes, &dump.FileSize, &dump.FilePath, &dump.CapturedAt, &dump.UploadedAt,
+			&dump.MemoryLimitBytes, &dump.RapidGrowth, &dump.GrowthRate, &dump.FileSize, &dump.FilePath, &dump.CapturedAt, &dump.UploadedAt,
 			&dump.K8sLabels, &dump.Annotations, &dump.GitCommit, &dump.GitBranch, &dump.AppVersion,
 			&dump.TotalAllocBytes, &dump.HeapObjectsCount, &dump.TopAllocator,
 		)

@@ -40,7 +40,7 @@ func NewHeapDumper(config Config) *HeapDumper {
 }
 
 // CaptureHeapDump fetches a heap dump from the pprof endpoint and pushes it to the dump server
-func (d *HeapDumper) CaptureHeapDump(memoryPercentage float64) (string, error) {
+func (d *HeapDumper) CaptureHeapDump(memoryPercentage float64, rapidGrowth bool, growthRate float64) (string, error) {
 	// Generate filename with timestamp and memory percentage
 	timestamp := time.Now().UTC().Format("20060102-150405")
 	filename := fmt.Sprintf("heap-%s-%s-%s-%.0fpct.pb.gz",
@@ -70,7 +70,7 @@ func (d *HeapDumper) CaptureHeapDump(memoryPercentage float64) (string, error) {
 	}
 
 	// Push to dump server
-	if err := d.pushToDumpServer(filename, heapData); err != nil {
+	if err := d.pushToDumpServer(filename, heapData, memoryPercentage, rapidGrowth, growthRate); err != nil {
 		return "", fmt.Errorf("pushing to dump server: %w", err)
 	}
 
@@ -78,8 +78,9 @@ func (d *HeapDumper) CaptureHeapDump(memoryPercentage float64) (string, error) {
 	return filename, nil
 }
 
-// pushToDumpServer uploads a heap dump to the dump server
-func (d *HeapDumper) pushToDumpServer(filename string, data []byte) error {
+// pushToDumpServer uploads a heap dump to the dump server with metadata
+func (d *HeapDumper) pushToDumpServer(filename string, data []byte, memoryPercent float64, rapidGrowth bool, growthRate float64) error {
+	// Use legacy upload format (filename in query param) with headers for rapid growth metadata
 	uploadURL := fmt.Sprintf("%s/api/upload?filename=%s", d.config.DumpServerURL, url.QueryEscape(filename))
 
 	req, err := http.NewRequest(http.MethodPost, uploadURL, bytes.NewReader(data))
@@ -88,6 +89,10 @@ func (d *HeapDumper) pushToDumpServer(filename string, data []byte) error {
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Filename", filename)
+	req.Header.Set("X-Rapid-Growth", fmt.Sprintf("%v", rapidGrowth))
+	if rapidGrowth && growthRate > 0 {
+		req.Header.Set("X-Growth-Rate", fmt.Sprintf("%.2f", growthRate))
+	}
 
 	resp, err := d.httpClient.Do(req)
 	if err != nil {

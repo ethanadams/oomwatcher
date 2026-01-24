@@ -31,18 +31,31 @@ type Config struct {
 
 	// Namespace is the Kubernetes namespace
 	Namespace string
+
+	// RapidGrowthEnabled enables adaptive dumping when memory grows rapidly
+	RapidGrowthEnabled bool
+
+	// RapidGrowthThreshold is the memory growth rate (% per second) that triggers rapid dumping
+	// Example: 5.0 means if memory grows by 5% per second, enter rapid dump mode
+	RapidGrowthThreshold float64
+
+	// RapidDumpInterval is the reduced cooldown period when rapid growth is detected
+	RapidDumpInterval time.Duration
 }
 
 // LoadFromEnv loads configuration from environment variables
 func LoadFromEnv() (*Config, error) {
 	config := &Config{
-		PprofURL:        util.GetEnvOrDefault("PPROF_URL", "http://localhost:5999"),
-		DumpServerURL:   util.GetEnvOrDefault("DUMP_SERVER_URL", "http://oomwatcher-dumpserver"),
-		MemoryThreshold: util.GetEnvFloatOrDefault("MEMORY_THRESHOLD", 90.0),
-		PollInterval:    util.GetEnvDurationOrDefault("POLL_INTERVAL", 5*time.Second),
-		CooldownPeriod:  util.GetEnvDurationOrDefault("COOLDOWN_PERIOD", 60*time.Second),
-		PodName:         util.GetEnvOrDefault("POD_NAME", "unknown"),
-		Namespace:       util.GetEnvOrDefault("NAMESPACE", "default"),
+		PprofURL:             util.GetEnvOrDefault("PPROF_URL", "http://localhost:5999"),
+		DumpServerURL:        util.GetEnvOrDefault("DUMP_SERVER_URL", "http://oomwatcher-dumpserver"),
+		MemoryThreshold:      util.GetEnvFloatOrDefault("MEMORY_THRESHOLD", 90.0),
+		PollInterval:         util.GetEnvDurationOrDefault("POLL_INTERVAL", 5*time.Second),
+		CooldownPeriod:       util.GetEnvDurationOrDefault("COOLDOWN_PERIOD", 60*time.Second),
+		PodName:              util.GetEnvOrDefault("POD_NAME", "unknown"),
+		Namespace:            util.GetEnvOrDefault("NAMESPACE", "default"),
+		RapidGrowthEnabled:   util.GetEnvBoolOrDefault("RAPID_GROWTH_ENABLED", true),
+		RapidGrowthThreshold: util.GetEnvFloatOrDefault("RAPID_GROWTH_THRESHOLD", 5.0),
+		RapidDumpInterval:    util.GetEnvDurationOrDefault("RAPID_DUMP_INTERVAL", 10*time.Second),
 	}
 
 	if err := config.Validate(); err != nil {

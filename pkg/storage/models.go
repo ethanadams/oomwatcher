@@ -17,6 +17,8 @@ type Dump struct {
 	MemoryPercent   float64   `json:"memory_percent"`
 	MemoryUsageBytes *int64   `json:"memory_usage_bytes,omitempty"`
 	MemoryLimitBytes *int64   `json:"memory_limit_bytes,omitempty"`
+	RapidGrowth     bool      `json:"rapid_growth"`
+	GrowthRate      *float64  `json:"growth_rate,omitempty"` // % per second
 	FileSize        int64     `json:"file_size"`
 	FilePath        string    `json:"file_path"`
 	CapturedAt      time.Time `json:"captured_at"`

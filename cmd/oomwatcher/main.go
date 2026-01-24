@@ -30,6 +30,13 @@ func main() {
 	fmt.Printf("  - Poll Interval: %s\n", cfg.PollInterval)
 	fmt.Printf("  - Cooldown Period: %s\n", cfg.CooldownPeriod)
 	fmt.Printf("  - Pod: %s/%s\n", cfg.Namespace, cfg.PodName)
+	if cfg.RapidGrowthEnabled {
+		fmt.Printf("  - Rapid Growth Detection: Enabled\n")
+		fmt.Printf("    - Growth Threshold: %.1f%% per second\n", cfg.RapidGrowthThreshold)
+		fmt.Printf("    - Rapid Dump Interval: %s\n", cfg.RapidDumpInterval)
+	} else {
+		fmt.Printf("  - Rapid Growth Detection: Disabled\n")
+	}
 
 	// Initialize cgroup monitor
 	cgroupMon, err := monitor.NewCgroupMonitor()
@@ -113,6 +120,9 @@ func runMonitorLoop(ctx context.Context, cfg *config.Config, mon *monitor.Cgroup
 
 	var lastDumpTime time.Time
 	var thresholdExceeded bool
+	var previousMemory float64
+	var previousTime time.Time
+	var rapidGrowthActive bool
 
 	fmt.Println("Starting memory monitoring loop...")
 
@@ -127,12 +137,34 @@ func runMonitorLoop(ctx context.Context, cfg *config.Config, mon *monitor.Cgroup
 				continue
 			}
 
+			currentTime := time.Now()
+			currentMemory := stats.Percentage
+
+			// Calculate memory growth rate if we have a previous reading
+			var growthRate float64
+			if !previousTime.IsZero() && cfg.RapidGrowthEnabled {
+				timeElapsed := currentTime.Sub(previousTime).Seconds()
+				if timeElapsed > 0 {
+					memoryDelta := currentMemory - previousMemory
+					growthRate = memoryDelta / timeElapsed // % per second
+				}
+			}
+
 			// Log memory usage periodically
-			fmt.Printf("Memory: %.1f%% (%.1f MB / %.1f MB)\n",
-				stats.Percentage,
-				float64(stats.UsageBytes)/(1024*1024),
-				float64(stats.LimitBytes)/(1024*1024),
-			)
+			if growthRate > 0 && cfg.RapidGrowthEnabled {
+				fmt.Printf("Memory: %.1f%% (%.1f MB / %.1f MB) [Growth: +%.2f%%/s]\n",
+					stats.Percentage,
+					float64(stats.UsageBytes)/(1024*1024),
+					float64(stats.LimitBytes)/(1024*1024),
+					growthRate,
+				)
+			} else {
+				fmt.Printf("Memory: %.1f%% (%.1f MB / %.1f MB)\n",
+					stats.Percentage,
+					float64(stats.UsageBytes)/(1024*1024),
+					float64(stats.LimitBytes)/(1024*1024),
+				)
+			}
 
 			// Check if we've exceeded the threshold
 			if stats.Percentage >= cfg.MemoryThreshold {
@@ -142,10 +174,36 @@ func runMonitorLoop(ctx context.Context, cfg *config.Config, mon *monitor.Cgroup
 					thresholdExceeded = true
 				}
 
+				// Determine if rapid growth is occurring
+				wasRapidGrowth := rapidGrowthActive
+				if cfg.RapidGrowthEnabled && growthRate >= cfg.RapidGrowthThreshold {
+					rapidGrowthActive = true
+					if !wasRapidGrowth {
+						fmt.Printf("🚨 Rapid memory growth detected: %.2f%%/s (threshold: %.1f%%/s)\n",
+							growthRate, cfg.RapidGrowthThreshold)
+						fmt.Printf("   Entering rapid dump mode (interval: %s)\n", cfg.RapidDumpInterval)
+					}
+				} else {
+					if wasRapidGrowth {
+						fmt.Printf("   Rapid growth subsided (%.2f%%/s), returning to normal cooldown\n", growthRate)
+					}
+					rapidGrowthActive = false
+				}
+
+				// Select appropriate cooldown period based on growth rate
+				activeCooldown := cfg.CooldownPeriod
+				if rapidGrowthActive {
+					activeCooldown = cfg.RapidDumpInterval
+				}
+
 				// Check cooldown period
-				if time.Since(lastDumpTime) >= cfg.CooldownPeriod {
-					fmt.Println("Capturing heap dump...")
-					filename, err := d.CaptureHeapDump(stats.Percentage)
+				if time.Since(lastDumpTime) >= activeCooldown {
+					if rapidGrowthActive {
+						fmt.Printf("Capturing rapid growth heap dump (growth: %.2f%%/s)...\n", growthRate)
+					} else {
+						fmt.Println("Capturing heap dump...")
+					}
+					filename, err := d.CaptureHeapDump(stats.Percentage, rapidGrowthActive, growthRate)
 					if err != nil {
 						fmt.Fprintf(os.Stderr, "Error capturing heap dump: %v\n", err)
 					} else {
@@ -153,16 +211,26 @@ func runMonitorLoop(ctx context.Context, cfg *config.Config, mon *monitor.Cgroup
 						lastDumpTime = time.Now()
 					}
 				} else {
-					remaining := cfg.CooldownPeriod - time.Since(lastDumpTime)
-					fmt.Printf("Cooldown active, next dump available in %s\n", remaining.Round(time.Second))
+					remaining := activeCooldown - time.Since(lastDumpTime)
+					cooldownType := "normal"
+					if rapidGrowthActive {
+						cooldownType = "rapid"
+					}
+					fmt.Printf("Cooldown active (%s), next dump available in %s\n",
+						cooldownType, remaining.Round(time.Second))
 				}
 			} else {
 				if thresholdExceeded {
 					fmt.Printf("Memory usage dropped below threshold: %.1f%% < %.1f%%\n",
 						stats.Percentage, cfg.MemoryThreshold)
 					thresholdExceeded = false
+					rapidGrowthActive = false
 				}
 			}
+
+			// Update previous readings for next iteration
+			previousMemory = currentMemory
+			previousTime = currentTime
 		}
 	}
 }
