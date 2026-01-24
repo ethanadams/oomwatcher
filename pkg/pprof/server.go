@@ -164,7 +164,7 @@ func (s *Server) startPprof(filename, profilePath string) (*instance, error) {
 	}
 
 	if !ready {
-		cmd.Process.Kill()
+		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("pprof server not ready on port %d", port)
 	}
 
@@ -216,7 +216,7 @@ func (s *Server) cleanupIdle() {
 		if time.Since(inst.lastAccess) > idleTimeout {
 			fmt.Printf("Cleaning up idle pprof instance for %s\n", filename)
 			if inst.cmd.Process != nil {
-				inst.cmd.Process.Kill()
+				_ = inst.cmd.Process.Kill()
 			}
 			delete(s.instances, filename)
 		}
@@ -231,7 +231,7 @@ func (s *Server) Shutdown() {
 	for filename, inst := range s.instances {
 		fmt.Printf("Stopping pprof instance for %s\n", filename)
 		if inst.cmd.Process != nil {
-			inst.cmd.Process.Kill()
+			_ = inst.cmd.Process.Kill()
 		}
 		delete(s.instances, filename)
 	}

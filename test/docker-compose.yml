@@ -1,0 +1,35 @@
+version: '3.8'
+
+services:
+  # Mock pprof endpoint for testing
+  mock-app:
+    build:
+      context: ./mock-app
+      dockerfile: Dockerfile
+    ports:
+      - "5999:5999"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5999/debug/pprof/"]
+      interval: 2s
+      timeout: 1s
+      retries: 5
+
+  # Dump server
+  dumpserver:
+    build:
+      context: ..
+      dockerfile: Dockerfile.dumpserver
+    ports:
+      - "8888:8080"
+    environment:
+      - DATA_DIR=/data
+      - PORT=8080
+    volumes:
+      - ./test-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+    depends_on:
+      - mock-app

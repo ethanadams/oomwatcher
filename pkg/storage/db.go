@@ -383,7 +383,7 @@ func (db *DB) applyMigration(m migration) error {
 	if err != nil {
 		return fmt.Errorf("starting transaction: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Run migration
 	if err := m.up(tx); err != nil {

@@ -166,7 +166,9 @@ func main() {
 		// Shutdown HTTP server
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
-		server.Shutdown(shutdownCtx)
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "Server shutdown error: %v\n", err)
+		}
 	}()
 
 	fmt.Printf("Server listening on port %s\n", port)
@@ -178,7 +180,7 @@ func main() {
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("ok"))
+	_, _ = w.Write([]byte("ok"))
 }
 
 // handleFlush deletes all dump files and clears the database
@@ -241,7 +243,7 @@ func handleFlush(w http.ResponseWriter, r *http.Request) {
 	fmt.Printf("✅ Flushed %d dump files and cleared database\n", deletedFiles)
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // handlePrune removes old dumps before restarts, keeping only the most recent N dumps before each restart
@@ -443,7 +445,7 @@ func handlePrune(w http.ResponseWriter, r *http.Request) {
 		deletedCount, float64(deletedSize)/(1024*1024), len(deletedByPod))
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // handlePruneConfig handles GET and PUT requests for auto-pruner configuration
@@ -458,7 +460,7 @@ func handlePruneConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(config)
+		_ = json.NewEncoder(w).Encode(config)
 
 	case http.MethodPut:
 		// Update configuration
@@ -484,7 +486,7 @@ func handlePruneConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status": "success",
 			"message": "Configuration updated and auto-pruner restarted",
 		})
@@ -531,7 +533,7 @@ func handlePruneRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // handleCleanupConfig handles GET and PUT requests for nonexistent pod cleanup configuration
@@ -546,7 +548,7 @@ func handleCleanupConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(config)
+		_ = json.NewEncoder(w).Encode(config)
 
 	case http.MethodPut:
 		// Update configuration
@@ -572,7 +574,7 @@ func handleCleanupConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status":  "success",
 			"message": "Configuration updated and pod cleaner restarted",
 		})
@@ -619,7 +621,7 @@ func handleCleanupRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // handleUpload receives heap dumps from oomwatcher sidecars
@@ -762,7 +764,7 @@ func handleUploadWithMetadata(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"id":       id,
 		"filename": filename,
 		"size":     written,
@@ -850,7 +852,7 @@ func handleUploadLegacy(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"id":       id,
 		"filename": filename,
 		"size":     written,
@@ -968,7 +970,7 @@ func handleAPIFiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(dumps)
+	_ = json.NewEncoder(w).Encode(dumps)
 }
 
 // handleStats returns aggregate statistics about dumps
@@ -994,7 +996,7 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(stats)
+	_ = json.NewEncoder(w).Encode(stats)
 }
 
 func handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -1060,7 +1062,7 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 	}).Parse(indexHTML))
 
 	w.Header().Set("Content-Type", "text/html")
-	tmpl.Execute(w, map[string]any{
+	_ = tmpl.Execute(w, map[string]any{
 		"Dumps":       dumps,
 		"DumpsJSON":   template.JS(dumpsJSON), // Use template.JS to output raw JavaScript
 		"Namespaces":  namespaces,

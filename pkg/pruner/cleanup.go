@@ -235,11 +235,8 @@ func (c *NonexistentPodCleaner) cleanupNonexistentPods(config *storage.CleanupCo
 		OrderBy: "pod_name, captured_at ASC",
 	}
 
-	// Apply namespace filter
-	if config.NamespaceFilter != "" {
-		// For simplicity, we'll filter in memory after fetching
-		// A more efficient implementation would use SQL WHERE clause
-	}
+	// Note: Namespace and pod filters are applied in memory after fetching
+	// A more efficient implementation would use SQL WHERE clause
 
 	dumps, err := c.db.ListDumps(filter)
 	if err != nil {

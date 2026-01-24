@@ -58,7 +58,7 @@ func findPodCgroup(hostPath, podUID string) string {
 	escapedUID := strings.ReplaceAll(podUID, "-", "_")
 
 	var podPath string
-	filepath.WalkDir(hostPath, func(path string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(hostPath, func(path string, d os.DirEntry, err error) error {
 		if err != nil || podPath != "" {
 			return filepath.SkipDir
 		}

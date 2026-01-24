@@ -121,7 +121,7 @@ func main() {
 		if err := os.Rename(oldPath, newPath); err != nil {
 			fmt.Printf("  [ERROR] %s: failed to rename: %v\n", filename, err)
 			// Remove from database since rename failed
-			db.DeleteDump(id)
+			_ = db.DeleteDump(id)
 			errors++
 			continue
 		}
