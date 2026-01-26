@@ -1126,6 +1126,10 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 	namespaces, _ := db.GetNamespaces()
 	deployments, _ := db.GetDeployments()
 
+	// Get existing pods from Kubernetes (for filtering nonexistent pods)
+	existingPods := getExistingPods(dumps)
+	existingPodsJSON, _ := json.Marshal(existingPods)
+
 	// Convert dumps to JSON for JavaScript
 	dumpsJSON, _ := json.Marshal(dumps)
 
@@ -1139,11 +1143,57 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html")
 	_ = tmpl.Execute(w, map[string]any{
-		"Dumps":       dumps,
-		"DumpsJSON":   template.JS(dumpsJSON), // Use template.JS to output raw JavaScript
-		"Namespaces":  namespaces,
-		"Deployments": deployments,
+		"Dumps":           dumps,
+		"DumpsJSON":       template.JS(dumpsJSON), // Use template.JS to output raw JavaScript
+		"Namespaces":      namespaces,
+		"Deployments":     deployments,
+		"ExistingPodsJSON": template.JS(existingPodsJSON),
 	})
+}
+
+// getExistingPods queries Kubernetes to find which pods from the dumps still exist
+// Returns a map of "namespace/pod_name" -> true for existing pods
+func getExistingPods(dumps []storage.Dump) map[string]bool {
+	existingPods := make(map[string]bool)
+
+	// If no k8s client, assume all pods exist (don't filter)
+	if k8sClient == nil {
+		for _, dump := range dumps {
+			key := dump.Namespace + "/" + dump.PodName
+			existingPods[key] = true
+		}
+		return existingPods
+	}
+
+	// Get unique namespaces from dumps
+	namespaces := make(map[string]bool)
+	for _, dump := range dumps {
+		if dump.Namespace != "" {
+			namespaces[dump.Namespace] = true
+		}
+	}
+
+	// Query each namespace for existing pods
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	for ns := range namespaces {
+		podList, err := k8sClient.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			// On error, assume all pods in this namespace exist
+			for _, dump := range dumps {
+				if dump.Namespace == ns {
+					existingPods[ns+"/"+dump.PodName] = true
+				}
+			}
+			continue
+		}
+		for _, pod := range podList.Items {
+			existingPods[ns+"/"+pod.Name] = true
+		}
+	}
+
+	return existingPods
 }
 
 func formatSize(bytes int64) string {

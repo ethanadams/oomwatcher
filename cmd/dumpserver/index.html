@@ -96,6 +96,13 @@
                     </select>
                 </div>
             </div>
+            <div class="mt-4 flex items-center">
+                <input type="checkbox" id="hide-nonexistent-pods" checked
+                       class="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer">
+                <label for="hide-nonexistent-pods" class="ml-2 text-sm text-gray-700 cursor-pointer">
+                    Hide pods that no longer exist in Kubernetes
+                </label>
+            </div>
         </div>
 
         <!-- Charts -->
@@ -504,6 +511,7 @@
     <script>
         // Data from server
         const dumps = {{.DumpsJSON}};
+        const existingPods = {{.ExistingPodsJSON}}; // Map of "namespace/pod_name" -> true
         let filteredDumps = [...dumps];
         let sortField = 'captured_at';
         let sortDirection = 'desc';
@@ -526,12 +534,22 @@
             }
             updateTrendTitle();
             loadStats();
-            renderDumps();
+
+            // Load saved hide nonexistent pods preference (default to true)
+            const savedHideNonexistent = localStorage.getItem('hideNonexistentPods');
+            if (savedHideNonexistent !== null) {
+                document.getElementById('hide-nonexistent-pods').checked = savedHideNonexistent === 'true';
+            }
+            filterDumps(); // Apply initial filter (includes nonexistent pod filter)
 
             // Event listeners
             document.getElementById('search-input').addEventListener('input', filterDumps);
             document.getElementById('namespace-filter').addEventListener('change', filterDumps);
             document.getElementById('deployment-filter').addEventListener('change', filterDumps);
+            document.getElementById('hide-nonexistent-pods').addEventListener('change', function() {
+                localStorage.setItem('hideNonexistentPods', this.checked);
+                filterDumps();
+            });
             document.getElementById('group-by').addEventListener('change', renderDumps);
             document.getElementById('auto-refresh').addEventListener('change', setupAutoRefresh);
             document.getElementById('trend-interval').addEventListener('change', function() {
@@ -724,6 +742,7 @@
             const search = document.getElementById('search-input').value.trim().toLowerCase();
             const namespace = document.getElementById('namespace-filter').value;
             const deployment = document.getElementById('deployment-filter').value;
+            const hideNonexistent = document.getElementById('hide-nonexistent-pods').checked;
 
             filteredDumps = dumps.filter(d => {
                 const matchSearch = !search || (
@@ -734,7 +753,9 @@
                 );
                 const matchNamespace = !namespace || d.namespace === namespace;
                 const matchDeployment = !deployment || d.deployment_name === deployment;
-                return matchSearch && matchNamespace && matchDeployment;
+                const podKey = d.namespace + '/' + d.pod_name;
+                const matchExists = !hideNonexistent || existingPods[podKey];
+                return matchSearch && matchNamespace && matchDeployment && matchExists;
             });
 
             renderDumps();
