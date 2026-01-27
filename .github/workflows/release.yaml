@@ -62,3 +62,31 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Check if Helm chart version changed
+        id: chart-version
+        run: |
+          CHART_VERSION=$(grep '^version:' charts/oomwatcher/Chart.yaml | awk '{print $2}')
+          echo "version=$CHART_VERSION" >> $GITHUB_OUTPUT
+
+          # Check if this version already exists in the registry
+          if helm pull oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts/oomwatcher --version $CHART_VERSION 2>/dev/null; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+            echo "Chart version $CHART_VERSION already exists in registry"
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "Chart version $CHART_VERSION is new, will publish"
+          fi
+
+      - name: Log in to GHCR for Helm
+        if: github.event_name != 'pull_request' && steps.chart-version.outputs.exists == 'false'
+        run: |
+          echo ${{ secrets.GITHUB_TOKEN }} | helm registry login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
+
+      - name: Package and push Helm chart
+        if: github.event_name != 'pull_request' && steps.chart-version.outputs.exists == 'false'
+        run: |
+          helm package charts/oomwatcher --destination .helm-packages
+          helm push .helm-packages/oomwatcher-*.tgz oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts
+          echo "Published Helm chart version ${{ steps.chart-version.outputs.version }}"
+
